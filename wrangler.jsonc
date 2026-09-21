@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "setta-app",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-21",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "SETTA_DB",
+      "database_name": "setta-production",
+      "database_id": "REPLACE_AFTER_CLOUDFLARE_SETUP",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production"
+  }
+}
+
