@@ -33,11 +33,16 @@ async function cloudflare(path = "", options = {}) {
   return body.result;
 }
 
-await cloudflare(`/accounts/${accountId}/workers/subdomain`, {
-  method: "PUT",
-  body: JSON.stringify({ subdomain: workersSubdomain }),
-});
-console.log(`Configured workers.dev subdomain ${workersSubdomain}.`);
+try {
+  await cloudflare(`/accounts/${accountId}/workers/subdomain`, {
+    method: "PUT",
+    body: JSON.stringify({ subdomain: workersSubdomain }),
+  });
+  console.log(`Configured workers.dev subdomain ${workersSubdomain}.`);
+} catch (error) {
+  if (!String(error).includes('"code":10036')) throw error;
+  console.log("Using the existing workers.dev subdomain.");
+}
 
 const d1Path = `/accounts/${accountId}/d1/database`;
 const databases = await cloudflare(
