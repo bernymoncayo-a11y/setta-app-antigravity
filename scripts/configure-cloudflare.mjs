@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 const databaseName = "setta-production";
+const workersSubdomain = "setta-bernymoncayo";
 const configPath = new URL("../wrangler.jsonc", import.meta.url);
 
 if (!accountId || !apiToken) {
@@ -11,7 +12,7 @@ if (!accountId || !apiToken) {
   );
 }
 
-const apiBase = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database`;
+const apiBase = "https://api.cloudflare.com/client/v4";
 const headers = {
   Authorization: `Bearer ${apiToken}`,
   "Content-Type": "application/json",
@@ -32,11 +33,20 @@ async function cloudflare(path = "", options = {}) {
   return body.result;
 }
 
-const databases = await cloudflare(`?name=${encodeURIComponent(databaseName)}`);
+await cloudflare(`/accounts/${accountId}/workers/subdomain`, {
+  method: "PUT",
+  body: JSON.stringify({ subdomain: workersSubdomain }),
+});
+console.log(`Configured workers.dev subdomain ${workersSubdomain}.`);
+
+const d1Path = `/accounts/${accountId}/d1/database`;
+const databases = await cloudflare(
+  `${d1Path}?name=${encodeURIComponent(databaseName)}`
+);
 let database = databases.find((item) => item.name === databaseName);
 
 if (!database) {
-  database = await cloudflare("", {
+  database = await cloudflare(d1Path, {
     method: "POST",
     body: JSON.stringify({ name: databaseName }),
   });
