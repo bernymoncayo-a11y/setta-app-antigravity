@@ -1,6 +1,12 @@
+import { scrypt as nodeScrypt } from "node:crypto";
+import { promisify } from "node:util";
+
 const SESSION_COOKIE = "setta_session";
 const SESSION_DAYS = 30;
 const PBKDF2_ITERATIONS = 210_000;
+const PASSWORD_SCHEME = "scrypt-v1";
+const SCRYPT_KEY_LENGTH = 32;
+const scrypt = promisify(nodeScrypt);
 
 export default {
   async fetch(request, env) {
@@ -108,8 +114,8 @@ async function login(request, env) {
     return json({ error: "Correo o contraseña incorrectos." }, 401);
   }
 
-  const candidate = await hashPassword(password, user.password_salt);
-  if (!timingSafeEqual(candidate, user.password_hash)) {
+  const validPassword = await verifyPassword(password, user.password_salt, user.password_hash);
+  if (!validPassword) {
     return json({ error: "Correo o contraseña incorrectos." }, 401);
   }
 
@@ -539,6 +545,27 @@ function randomToken(bytes) {
 }
 
 async function hashPassword(password, salt) {
+  const derivedKey = await scrypt(
+    password,
+    fromBase64Url(salt),
+    SCRYPT_KEY_LENGTH,
+  );
+  return PASSWORD_SCHEME + "$" + toBase64Url(new Uint8Array(derivedKey));
+}
+
+async function verifyPassword(password, salt, storedHash) {
+  let candidate;
+
+  if (storedHash.startsWith(PASSWORD_SCHEME + "$")) {
+    candidate = await hashPassword(password, salt);
+  } else {
+    candidate = await hashLegacyPassword(password, salt);
+  }
+
+  return timingSafeEqual(candidate, storedHash);
+}
+
+async function hashLegacyPassword(password, salt) {
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(password),
