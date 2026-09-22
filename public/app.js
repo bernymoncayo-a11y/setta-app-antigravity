@@ -82,6 +82,13 @@ function brandLockup() {
   </div>`;
 }
 
+function splashBrand() {
+  return `<div class="splash-lockup" aria-label="SETTA by VENTOR">
+    ${brandMark("splash-mark")}
+    <span class="splash-word"><strong>SETTA</strong><small>BY VENTOR</small></span>
+  </div>`;
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     credentials: "same-origin",
@@ -101,6 +108,7 @@ function toast(message, type = "success") {
 }
 
 async function boot() {
+  const splashStartedAt = performance.now();
   render();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/service-worker.js").catch(() => {});
@@ -112,6 +120,8 @@ async function boot() {
   } catch {
     state.user = null;
   } finally {
+    const remainingSplashTime = Math.max(0, 680 - (performance.now() - splashStartedAt));
+    if (remainingSplashTime) await new Promise((resolve) => setTimeout(resolve, remainingSplashTime));
     state.loading = false;
     render();
   }
@@ -131,7 +141,7 @@ async function loadData() {
 
 function render() {
   if (state.loading) {
-    app.innerHTML = '<div class="loading-screen"><div class="spinner" aria-label="Cargando"></div></div>';
+    app.innerHTML = `<div class="loading-screen startup-splash">${splashBrand()}<span class="splash-loader" aria-label="Cargando"></span></div>`;
     return;
   }
   if (!state.user) {
@@ -146,7 +156,6 @@ function render() {
       <div class="header-inner">
         <button class="brand" data-action="tab" data-tab="dashboard" aria-label="Ir al panel">
           ${brandMark()}
-          <span><strong>SETTA</strong><span>by VENTOR</span></span>
         </button>
         <div class="header-actions">
           <button class="btn" data-action="new-workout">＋ Registrar sesión</button>
@@ -679,4 +688,18 @@ window.addEventListener("focus", async () => {
   registration?.update().catch(() => {});
 });
 
+function installAppGestureGuards() {
+  const preventGesture = (event) => event.preventDefault();
+  ["gesturestart", "gesturechange", "gestureend"].forEach((eventName) => {
+    document.addEventListener(eventName, preventGesture, { passive: false });
+  });
+  document.addEventListener("touchmove", (event) => {
+    if (event.touches.length > 1) event.preventDefault();
+  }, { passive: false });
+  window.addEventListener("wheel", (event) => {
+    if (event.ctrlKey) event.preventDefault();
+  }, { passive: false });
+}
+
+installAppGestureGuards();
 boot();
