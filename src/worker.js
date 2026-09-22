@@ -11,7 +11,7 @@ export default {
         return await handleApi(request, env, url);
       }
 
-      return env.ASSETS.fetch(request);
+      return secureAssetResponse(await env.ASSETS.fetch(request));
     } catch (error) {
       console.error("SETTA request failed", error);
       return json({ error: "SETTA no pudo completar la solicitud." }, 500);
@@ -51,6 +51,19 @@ async function handleApi(request, env, url) {
   }
 
   return json({ error: "Ruta no encontrada." }, 404);
+}
+
+function secureAssetResponse(response) {
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  headers.set(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  );
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 async function register(request, env) {

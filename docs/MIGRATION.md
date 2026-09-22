@@ -12,6 +12,8 @@ Separar SETTA de ChatGPT Sites sin interrumpir la versión actual. Sites permane
 - Esquema D1 independiente creado.
 - Worker compatible con los endpoints actuales creado.
 - Autenticación inicial por correo y contraseña implementada con PBKDF2 y cookies `HttpOnly`.
+- PWA independiente creada con Panel, Entrenar, Progreso, Historial, Perfil y tutorial.
+- Borradores de 48 horas y recuperación de versiones instaladas implementados.
 - Identidad interna separada del proveedor de acceso mediante `auth_identities`.
 - Tabla de enlace preparada para asociar usuarios de Sites con usuarios de producción.
 
