@@ -70,6 +70,18 @@ function formatNumber(value) {
   return new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 }).format(Number(value || 0));
 }
 
+function brandMark(extraClass = "") {
+  return `<span class="brand-mark ${extraClass}" aria-hidden="true"><img src="/ventor-mark.png" alt="" /></span>`;
+}
+
+function brandLockup() {
+  return `<div class="brand-lockup" aria-label="VENTOR · SETTA Training">
+    ${brandMark("brand-lockup-mark")}
+    <span class="brand-divider" aria-hidden="true"></span>
+    <span class="brand-word">VENTOR<small>SETTA TRAINING</small></span>
+  </div>`;
+}
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
     credentials: "same-origin",
@@ -128,12 +140,13 @@ function render() {
   }
 
   const initials = state.user.displayName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  const activeIndex = Math.max(0, tabs.findIndex(([value]) => value === state.tab));
   app.innerHTML = `
     <header class="app-header">
       <div class="header-inner">
         <button class="brand" data-action="tab" data-tab="dashboard" aria-label="Ir al panel">
-          <span class="brand-mark">S</span>
-          <span><strong>SETTA</strong><span>Cada serie cuenta</span></span>
+          ${brandMark()}
+          <span><strong>SETTA</strong><span>by VENTOR</span></span>
         </button>
         <div class="header-actions">
           <button class="btn" data-action="new-workout">＋ Registrar sesión</button>
@@ -142,10 +155,10 @@ function render() {
       </div>
     </header>
     <main class="layout">
-      <nav class="desktop-nav" aria-label="Navegación principal">${navButtons()}</nav>
-      <section id="view">${renderView()}</section>
+      <nav class="desktop-nav" style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons()}</nav>
+      <section id="view" class="view-shell" data-view="${state.tab}">${renderView()}</section>
     </main>
-    <nav class="mobile-nav" aria-label="Navegación principal">${navButtons(true)}</nav>
+    <nav class="mobile-nav" style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
     ${renderModal()}
   `;
   bindEvents();
@@ -156,11 +169,12 @@ function renderAuth() {
   app.innerHTML = `
     <main class="auth-shell">
       <section class="auth-card">
-        <span class="brand-mark">S</span>
+        ${brandLockup()}
         <p class="eyebrow">SETTA</p>
         <h1>Tu progreso es solo tuyo.</h1>
         <p class="muted">Entra para registrar sesiones, reutilizar rutinas y recibir recomendaciones basadas en tus datos reales.</p>
-        <div class="auth-tabs">
+        <div class="auth-tabs" style="--auth-index:${register ? 1 : 0}">
+          <span class="auth-liquid" aria-hidden="true"></span>
           <button class="${register ? "" : "active"}" data-auth-mode="login">Entrar</button>
           <button class="${register ? "active" : ""}" data-auth-mode="register">Crear cuenta</button>
         </div>
@@ -199,8 +213,8 @@ async function handleAuth(event) {
 }
 
 function navButtons(mobile = false) {
-  return tabs.map(([value, label, icon]) => `
-    <button class="${state.tab === value ? "active" : ""}" data-action="tab" data-tab="${value}">
+  return tabs.map(([value, label, icon], index) => `
+    <button class="${state.tab === value ? "active" : ""}" data-action="tab" data-tab="${value}" data-index="${index}" aria-current="${state.tab === value ? "page" : "false"}">
       ${mobile ? `<span>${icon}</span>` : ""}${label}
     </button>
   `).join("");
@@ -646,7 +660,7 @@ async function logout() {
 
 function showFatalRecovery(error) {
   console.error(error);
-  app.innerHTML = `<main class="auth-shell"><section class="auth-card"><span class="brand-mark">S</span><p class="eyebrow">SETTA</p><h1>Necesitamos recargar la app.</h1><p class="muted">Tu entrenamiento en curso permanece guardado como borrador. Actualizaremos la interfaz sin borrar tus datos.</p><button id="recover-app" class="btn full">Actualizar SETTA</button></section></main>`;
+  app.innerHTML = `<main class="auth-shell"><section class="auth-card">${brandLockup()}<p class="eyebrow">SETTA</p><h1>Necesitamos recargar la app.</h1><p class="muted">Tu entrenamiento en curso permanece guardado como borrador. Actualizaremos la interfaz sin borrar tus datos.</p><button id="recover-app" class="btn full">Actualizar SETTA</button></section></main>`;
   document.querySelector("#recover-app")?.addEventListener("click", async () => {
     try {
       const keys = await caches.keys();

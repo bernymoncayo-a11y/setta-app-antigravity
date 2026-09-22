@@ -1,5 +1,5 @@
-const CACHE_VERSION = "setta-shell-v1";
-const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/favicon.svg"];
+const CACHE_VERSION = "setta-shell-v2-ventor";
+const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_VERSION).then((cache) => cache.addAll(SHELL)));
@@ -38,4 +38,3 @@ self.addEventListener("fetch", (event) => {
     })),
   );
 });
-
