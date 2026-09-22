@@ -17,8 +17,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git bundle verify setta-migration-617f344.bundle
-          git clone setta-migration-617f344.bundle restored
+          git bundle verify setta-migration-fe8da20.bundle
+          git clone setta-migration-fe8da20.bundle restored
           cd restored
           git checkout main
           git config user.name "SETTA Migration"
