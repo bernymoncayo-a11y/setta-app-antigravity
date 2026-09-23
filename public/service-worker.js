@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v3-mobile";
+const CACHE_VERSION = "setta-shell-v5-rir-and-sites-migration";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {

@@ -7,6 +7,16 @@ const PBKDF2_ITERATIONS = 210_000;
 const PASSWORD_SCHEME = "scrypt-v1";
 const SCRYPT_KEY_LENGTH = 32;
 const scrypt = promisify(nodeScrypt);
+const SITES_MIGRATION_AUDIENCE = "setta-production";
+const SITES_DEMO_ORIGIN = "https://bernardo-gym.javarea12039.chatgpt.site";
+const SETTA_PRODUCTION_ORIGIN = "https://setta-app.setta-bernymoncayo.workers.dev";
+const MAX_MIGRATION_TOKEN_LENGTH = 500_000;
+const SITES_MIGRATION_PUBLIC_JWK = {
+  kty: "EC",
+  crv: "P-256",
+  x: "HRrnnljCwHbemwfu7NSGgBQAC1onWB1IlmPCFV3bUUA",
+  y: "BNPaIynZVJLHGgGVcZ6mRMaqlc-s5tS-FjeRfdnrtFw",
+};
 
 export default {
   async fetch(request, env) {
@@ -36,11 +46,20 @@ async function handleApi(request, env, url) {
     return logout(request, env);
   }
 
+  if (url.pathname === "/api/migrations/sites/prepare") {
+    if (request.method === "OPTIONS") return prepareSitesMigrationOptions(request);
+    if (request.method === "POST") return prepareSitesMigration(request, env);
+  }
+
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
 
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
     return json({ user: publicUser(user) });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/migrations/sites/claim") {
+    return claimSitesMigration(request, env, user);
   }
 
   if (url.pathname === "/api/training-profile") {
@@ -134,6 +153,353 @@ async function logout(request, env) {
   const response = json({ ok: true });
   response.headers.append("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
   return response;
+}
+
+function prepareSitesMigrationOptions(request) {
+  if (request.headers.get("Origin") !== SITES_DEMO_ORIGIN) {
+    return json({ error: "Origen no autorizado." }, 403);
+  }
+  return migrationCors(new Response(null, { status: 204 }));
+}
+
+async function prepareSitesMigration(request, env) {
+  if (request.headers.get("Origin") !== SITES_DEMO_ORIGIN) {
+    return json({ error: "Origen no autorizado." }, 403);
+  }
+  const contentLength = Number(request.headers.get("Content-Length") || 0);
+  if (contentLength > MAX_MIGRATION_TOKEN_LENGTH + 1_000) {
+    return migrationCors(json({ error: "La transferencia es demasiado grande." }, 413));
+  }
+
+  const body = await readJson(request);
+  const token = String(body.token || "");
+  if (!token || token.length > MAX_MIGRATION_TOKEN_LENGTH) {
+    return migrationCors(json({ error: "La transferencia no es válida." }, 400));
+  }
+  const claims = await verifySitesMigrationToken(token);
+  if (!claims) {
+    return migrationCors(json({ error: "El enlace de migración venció o no es válido. Vuelve a generarlo desde la demo." }, 400));
+  }
+
+  const claimId = randomToken(32);
+  const expiresAt = sqliteTimestamp(Date.now() + 24 * 60 * 60 * 1000);
+  await env.SETTA_DB.batch([
+    env.SETTA_DB.prepare(
+      "DELETE FROM site_import_claims WHERE expires_at <= datetime('now')",
+    ),
+    env.SETTA_DB.prepare(
+      `INSERT INTO site_import_claims (
+        claim_id, sites_account_subject, payload_json, expires_at
+      ) VALUES (?, ?, ?, ?)`,
+    ).bind(claimId, claims.sub, JSON.stringify(claims.snapshot), expiresAt),
+  ]);
+
+  const destination = new URL(SETTA_PRODUCTION_ORIGIN);
+  destination.searchParams.set("sites_migration", claimId);
+  return migrationCors(json({ url: destination.toString() }));
+}
+
+async function claimSitesMigration(request, env, user) {
+  const body = await readJson(request);
+  const claimId = String(body.claimId || "");
+  if (!/^[A-Za-z0-9_-]{32,100}$/.test(claimId)) {
+    return json({ error: "El enlace de migración no es válido. Vuelve a generarlo desde la demo." }, 400);
+  }
+
+  const claim = await env.SETTA_DB.prepare(
+    `SELECT * FROM site_import_claims
+     WHERE claim_id = ? AND expires_at > datetime('now')`,
+  ).bind(claimId).first();
+  if (!claim) return json({ error: "El enlace de migración venció. Vuelve a generarlo desde la demo." }, 404);
+
+  if (claim.claimed_by_user_id != null) {
+    if (Number(claim.claimed_by_user_id) !== Number(user.id)) {
+      return json({ error: "Estos datos ya fueron vinculados a otra cuenta." }, 409);
+    }
+    return json({ imported: false, alreadyImported: true, profile: false, workouts: 0, sets: 0 });
+  }
+
+  const existingLink = await env.SETTA_DB.prepare(
+    "SELECT target_user_id FROM migration_identity_links WHERE sites_account_subject = ?",
+  ).bind(claim.sites_account_subject).first();
+  if (existingLink) {
+    if (Number(existingLink.target_user_id) !== Number(user.id)) {
+      return json({ error: "Esta identidad de Sites ya está vinculada a otra cuenta." }, 409);
+    }
+    await env.SETTA_DB.prepare(
+      `UPDATE site_import_claims
+       SET claimed_by_user_id = ?, claimed_at = CURRENT_TIMESTAMP, payload_json = '{}'
+       WHERE claim_id = ? AND claimed_by_user_id IS NULL`,
+    ).bind(user.id, claimId).run();
+    return json({ imported: false, alreadyImported: true, profile: false, workouts: 0, sets: 0 });
+  }
+
+  const snapshot = validateMigrationSnapshot(safeJsonParse(claim.payload_json));
+  if (!snapshot) return json({ error: "Los datos preparados para esta migración no son válidos." }, 400);
+
+  if (snapshot.profile) {
+    const profile = snapshot.profile;
+    const age = new Date().getUTCFullYear() - profile.birthYear;
+    await env.SETTA_DB.prepare(
+      `INSERT INTO training_profiles (
+        user_id, age, weight_kg, height_cm, has_trained_before, training_months,
+        rir_familiarity, primary_goal, days_per_week, session_minutes, equipment,
+        sleep_hours, has_limitations, limitations_note, navigation_tutorial_completed_at,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+      ON CONFLICT(user_id) DO UPDATE SET
+        age = excluded.age,
+        weight_kg = excluded.weight_kg,
+        height_cm = excluded.height_cm,
+        has_trained_before = excluded.has_trained_before,
+        training_months = excluded.training_months,
+        rir_familiarity = excluded.rir_familiarity,
+        primary_goal = excluded.primary_goal,
+        days_per_week = excluded.days_per_week,
+        session_minutes = excluded.session_minutes,
+        equipment = excluded.equipment,
+        sleep_hours = excluded.sleep_hours,
+        has_limitations = excluded.has_limitations,
+        limitations_note = excluded.limitations_note,
+        navigation_tutorial_completed_at = excluded.navigation_tutorial_completed_at,
+        updated_at = excluded.updated_at`,
+    ).bind(
+      user.id,
+      age,
+      profile.weightKg,
+      profile.heightCm,
+      boolInt(profile.hasTrainedBefore),
+      profile.trainingMonths,
+      profile.rirFamiliarity,
+      profile.primaryGoal,
+      profile.daysPerWeek,
+      profile.sessionMinutes,
+      profile.equipment,
+      profile.sleepHours,
+      boolInt(profile.hasLimitations),
+      profile.limitationsNote,
+      profile.navigationTutorialCompletedAt,
+      profile.createdAt,
+      profile.updatedAt,
+    ).run();
+  }
+
+  let importedSets = 0;
+  for (const sourceWorkout of snapshot.workouts) {
+    const saveToken = `sites-transfer-${sourceWorkout.sourceId}`;
+    await env.SETTA_DB.prepare(
+      `INSERT INTO workouts (
+        user_id, name, workout_date, duration_minutes, notes, save_token, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+      ON CONFLICT(user_id, save_token) DO UPDATE SET
+        name = excluded.name,
+        workout_date = excluded.workout_date,
+        duration_minutes = excluded.duration_minutes,
+        notes = excluded.notes,
+        updated_at = excluded.updated_at`,
+    ).bind(
+      user.id,
+      sourceWorkout.name,
+      sourceWorkout.workoutDate,
+      sourceWorkout.durationMinutes,
+      sourceWorkout.notes,
+      saveToken,
+      sourceWorkout.createdAt,
+      sourceWorkout.createdAt,
+    ).run();
+
+    const targetWorkout = await env.SETTA_DB.prepare(
+      "SELECT id FROM workouts WHERE user_id = ? AND save_token = ?",
+    ).bind(user.id, saveToken).first();
+    if (!targetWorkout) throw new Error("Could not resolve imported workout");
+
+    const setStatements = [env.SETTA_DB.prepare(
+      "DELETE FROM workout_sets WHERE workout_id = ?",
+    ).bind(targetWorkout.id)];
+    for (const set of sourceWorkout.sets) {
+      setStatements.push(env.SETTA_DB.prepare(
+        `INSERT INTO workout_sets (workout_id, exercise, muscle_group, set_order, weight, reps, rir)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(targetWorkout.id, set.exercise, set.muscleGroup, set.setOrder, set.weight, set.reps, set.rir));
+    }
+    await env.SETTA_DB.batch(setStatements);
+    importedSets += sourceWorkout.sets.length;
+  }
+
+  await env.SETTA_DB.batch([
+    env.SETTA_DB.prepare(
+      `INSERT INTO migration_identity_links (sites_account_subject, target_user_id, migration_note)
+       VALUES (?, ?, ?)`,
+    ).bind(claim.sites_account_subject, user.id, "Imported through the signed SETTA Sites transfer flow."),
+    env.SETTA_DB.prepare(
+      `UPDATE site_import_claims
+       SET claimed_by_user_id = ?, claimed_at = CURRENT_TIMESTAMP, payload_json = '{}'
+       WHERE claim_id = ? AND claimed_by_user_id IS NULL`,
+    ).bind(user.id, claimId),
+  ]);
+
+  return json({
+    imported: true,
+    alreadyImported: false,
+    profile: Boolean(snapshot.profile),
+    workouts: snapshot.workouts.length,
+    sets: importedSets,
+  });
+}
+
+async function verifySitesMigrationToken(token) {
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some((part) => !part)) return null;
+
+  try {
+    const header = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[0])));
+    const claims = JSON.parse(new TextDecoder().decode(fromBase64Url(parts[1])));
+    if (header.alg !== "ES256" || header.typ !== "JWT") return null;
+
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      SITES_MIGRATION_PUBLIC_JWK,
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["verify"],
+    );
+    const valid = await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      fromBase64Url(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+    );
+    const now = Math.floor(Date.now() / 1000);
+    if (!valid || claims.aud !== SITES_MIGRATION_AUDIENCE || typeof claims.sub !== "string" || claims.sub.length > 200 || !normalizeEmail(claims.email)) return null;
+    if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.exp) || claims.iat > now + 60 || claims.exp <= now || claims.exp - claims.iat > 20 * 60) return null;
+    const snapshot = validateMigrationSnapshot(claims.snapshot);
+    if (!snapshot) return null;
+    return { sub: claims.sub, email: normalizeEmail(claims.email), snapshot };
+  } catch {
+    return null;
+  }
+}
+
+function validateMigrationSnapshot(value) {
+  if (!value || typeof value !== "object" || !Array.isArray(value.workouts) || value.workouts.length > 100) return null;
+
+  let profile = null;
+  if (value.profile != null) {
+    const item = value.profile;
+    const currentYear = new Date().getUTCFullYear();
+    const allowedRir = ["new", "basic", "confident"];
+    const allowedGoals = ["strength", "hypertrophy", "recomposition", "general"];
+    const allowedEquipment = ["commercial_gym", "home_gym", "bodyweight"];
+    if (
+      !integerIn(item.birthYear, currentYear - 90, currentYear - 13) ||
+      !numberIn(item.weightKg, 25, 350) ||
+      !numberIn(item.heightCm, 100, 250) ||
+      !integerIn(item.trainingMonths, 0, 720) ||
+      !allowedRir.includes(item.rirFamiliarity) ||
+      !allowedGoals.includes(item.primaryGoal) ||
+      !integerIn(item.daysPerWeek, 1, 7) ||
+      !integerIn(item.sessionMinutes, 15, 240) ||
+      !allowedEquipment.includes(item.equipment) ||
+      !numberIn(item.sleepHours, 3, 14)
+    ) return null;
+    profile = {
+      birthYear: item.birthYear,
+      weightKg: item.weightKg,
+      heightCm: item.heightCm,
+      hasTrainedBefore: Boolean(item.hasTrainedBefore),
+      trainingMonths: item.trainingMonths,
+      rirFamiliarity: item.rirFamiliarity,
+      primaryGoal: item.primaryGoal,
+      daysPerWeek: item.daysPerWeek,
+      sessionMinutes: item.sessionMinutes,
+      equipment: item.equipment,
+      sleepHours: item.sleepHours,
+      hasLimitations: Boolean(item.hasLimitations),
+      limitationsNote: cleanText(item.limitationsNote, 300),
+      navigationTutorialCompletedAt: optionalTimestamp(item.navigationTutorialCompletedAt),
+      createdAt: optionalTimestamp(item.createdAt),
+      updatedAt: optionalTimestamp(item.updatedAt),
+    };
+  }
+
+  let setCount = 0;
+  const sourceIds = new Set();
+  const workouts = [];
+  for (const item of value.workouts) {
+    if (!item || typeof item !== "object" || !integerIn(item.sourceId, 1, Number.MAX_SAFE_INTEGER) || sourceIds.has(item.sourceId)) return null;
+    if (typeof item.name !== "string" || !item.name.trim() || item.name.length > 100) return null;
+    if (typeof item.workoutDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(item.workoutDate)) return null;
+    if (!integerIn(item.durationMinutes, 1, 600) || !Array.isArray(item.sets) || item.sets.length > 200) return null;
+    sourceIds.add(item.sourceId);
+
+    const sets = [];
+    for (const set of item.sets) {
+      if (!set || typeof set !== "object" || typeof set.exercise !== "string" || !set.exercise.trim() || set.exercise.length > 120) return null;
+      if (typeof set.muscleGroup !== "string" || !set.muscleGroup.trim() || set.muscleGroup.length > 80) return null;
+      if (!integerIn(set.setOrder, 0, 10_000) || !numberIn(set.weight, 0, 2_000) || !integerIn(set.reps, 1, 1_000) || !numberIn(set.rir, 0, 5)) return null;
+      sets.push({
+        exercise: set.exercise.trim(),
+        muscleGroup: set.muscleGroup.trim(),
+        setOrder: set.setOrder,
+        weight: set.weight,
+        reps: set.reps,
+        rir: set.rir,
+      });
+      setCount += 1;
+      if (setCount > 2_000) return null;
+    }
+    workouts.push({
+      sourceId: item.sourceId,
+      name: item.name.trim(),
+      workoutDate: item.workoutDate,
+      durationMinutes: item.durationMinutes,
+      notes: cleanText(item.notes, 2_000),
+      createdAt: optionalTimestamp(item.createdAt),
+      sets,
+    });
+  }
+
+  return { profile, workouts };
+}
+
+function migrationCors(response) {
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", SITES_DEMO_ORIGIN);
+  headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+  headers.set("Access-Control-Allow-Headers", "Content-Type");
+  headers.set("Access-Control-Max-Age", "86400");
+  headers.append("Vary", "Origin");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function sqliteTimestamp(value) {
+  return new Date(value).toISOString().replace("T", " ").replace("Z", "");
+}
+
+function safeJsonParse(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function numberIn(value, minimum, maximum) {
+  return Number.isFinite(value) && value >= minimum && value <= maximum;
+}
+
+function integerIn(value, minimum, maximum) {
+  return Number.isInteger(value) && value >= minimum && value <= maximum;
+}
+
+function cleanText(value, maximumLength) {
+  return typeof value === "string" ? value.trim().slice(0, maximumLength) : "";
+}
+
+function optionalTimestamp(value) {
+  if (value == null || value === "") return null;
+  if (typeof value !== "string" || value.length > 40 || Number.isNaN(Date.parse(value))) return null;
+  return value;
 }
 
 async function requireUser(request, env) {

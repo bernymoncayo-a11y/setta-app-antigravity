@@ -13,6 +13,8 @@ const state = {
   profile: null,
   workouts: [],
   tab: "dashboard",
+  progressRoutine: null,
+  migrationToken: new URLSearchParams(location.search).get("sites_migration"),
   authMode: "login",
   modal: null,
   tutorialStep: 0,
@@ -116,6 +118,7 @@ async function boot() {
   try {
     const { user } = await api("/api/auth/me");
     state.user = user;
+    await claimSitesMigrationSafely();
     await loadData();
   } catch {
     state.user = null;
@@ -182,6 +185,7 @@ function renderAuth() {
         <p class="eyebrow">SETTA</p>
         <h1>Tu progreso es solo tuyo.</h1>
         <p class="muted">Entra para registrar sesiones, reutilizar rutinas y recibir recomendaciones basadas en tus datos reales.</p>
+        ${state.migrationToken ? '<div class="notice migration-ready"><strong>Tus datos de la demo están listos.</strong><br>Entra o crea tu cuenta y SETTA los vinculará automáticamente.</div>' : ""}
         <div class="auth-tabs" style="--auth-index:${register ? 1 : 0}">
           <span class="auth-liquid" aria-hidden="true"></span>
           <button class="${register ? "" : "active"}" data-auth-mode="login">Entrar</button>
@@ -213,11 +217,34 @@ async function handleAuth(event) {
     const path = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
     const { user } = await api(path, { method: "POST", body: JSON.stringify(body) });
     state.user = user;
+    await claimSitesMigrationSafely();
     await loadData();
     render();
   } catch (error) {
     toast(error.message, "error");
     button.disabled = false;
+  }
+}
+
+async function claimSitesMigrationSafely() {
+  if (!state.migrationToken || !state.user) return;
+  try {
+    const result = await api("/api/migrations/sites/claim", {
+      method: "POST",
+      body: JSON.stringify({ claimId: state.migrationToken }),
+    });
+    state.migrationToken = null;
+    history.replaceState({}, "", `${location.pathname}${location.hash}`);
+    if (result.alreadyImported) {
+      toast("Tus datos de Sites ya estaban vinculados a esta cuenta.");
+      return;
+    }
+    const parts = [];
+    if (result.profile) parts.push("perfil");
+    if (result.workouts) parts.push(`${result.workouts} ${result.workouts === 1 ? "sesión" : "sesiones"}`);
+    toast(parts.length ? `Importación completa: ${parts.join(" y ")}.` : "Tu identidad de Sites quedó vinculada.");
+  } catch (error) {
+    toast(error.message, "error");
   }
 }
 
@@ -242,9 +269,7 @@ function renderDashboard() {
   const trained = new Set(state.workouts.map((workout) => workout.workoutDate).filter((date) => week.some((day) => day.date === date)));
   const goal = state.profile?.daysPerWeek || 3;
   const latest = state.workouts.slice(0, 3);
-  const allSets = state.workouts.flatMap((workout) => workout.sets || []);
-  const exercises = new Set(allSets.map((set) => set.exercise));
-  const effective = allSets.filter((set) => Number(set.rir) <= 3).length;
+  const effort = latestEffortSignal();
   const recommendation = coachSummary();
 
   return `
@@ -258,7 +283,7 @@ function renderDashboard() {
         <div class="week">${week.map((day) => `<div class="day ${trained.has(day.date) ? "done" : ""} ${day.date === today() ? "today" : ""}"><span>${day.label}</span><i>${trained.has(day.date) ? "✓" : "·"}</i></div>`).join("")}</div>
       </article>
       <article class="card">
-        <div class="metric"><span class="metric-icon">↗</span><div><small>TRABAJO REAL</small><strong>${exercises.size} ejercicios</strong><small>${effective} series efectivas · RIR 0–3</small></div></div>
+        <div class="metric"><span class="metric-icon">◎</span><div><small>CONTROL DE ESFUERZO</small><strong>${effort ? `RIR ${formatNumber(effort.average)}` : "Sin datos"}</strong><small>${effort ? `${effort.inTargetPercent}% de series en zona 1–3 · ${escapeHtml(effort.workout.name)}` : "Registra una sesión para medir tu intensidad."}</small></div></div>
       </article>
     </div>
     <div class="grid dashboard" style="margin-top:18px">
@@ -360,13 +385,33 @@ function setRow(set, index) {
 }
 
 function renderProgress() {
-  const progress = exerciseProgress();
-  const max = Math.max(1, ...progress.map((item) => item.oneRm));
+  const routineGroups = rirRoutineGroups();
+  if (!routineGroups.some((routine) => routine.key === state.progressRoutine)) {
+    state.progressRoutine = routineGroups[0]?.key || null;
+  }
+  const selected = routineGroups.find((routine) => routine.key === state.progressRoutine);
+  const latest = selected?.sessions.at(-1);
+  const previous = selected?.sessions.at(-2);
+  const change = latest && previous ? latest.averageRir - previous.averageRir : null;
   const routines = deriveRoutines();
   return `
-    <div class="page-head"><div><p class="section-label">ANÁLISIS</p><h1 class="page-title">Tu progreso</h1><p class="muted">Compara tu 1RM estimado sin perder la estructura de tus rutinas.</p></div></div>
+    <div class="page-head"><div><p class="section-label">ANÁLISIS</p><h1 class="page-title">Tu progreso</h1><p class="muted">Observa cómo cambia tu esfuerzo sin mezclar rutinas distintas.</p></div></div>
     <div class="grid dashboard">
-      <section class="card"><p class="section-label">1RM ESTIMADO</p><h2>Así van tus ejercicios</h2><div class="bar-chart" style="margin-top:20px">${progress.length ? progress.slice(0,10).map((item) => `<div class="bar-row"><span class="truncate">${escapeHtml(item.exercise)}</span><span class="bar-track"><span style="width:${(item.oneRm/max)*100}%"></span></span><strong>${formatNumber(item.oneRm)} kg</strong></div>`).join("") : emptyState("Registra una sesión para activar tus gráficas.")}</div></section>
+      <section class="card rir-progress-card">
+        <p class="section-label">PROGRESO DE RIR</p><h2>Esfuerzo por rutina</h2>
+        ${routineGroups.length ? `
+          <div class="routine-switcher" role="tablist" aria-label="Seleccionar rutina">${routineGroups.map((routine) => `<button role="tab" aria-selected="${routine.key === state.progressRoutine}" class="${routine.key === state.progressRoutine ? "active" : ""}" data-action="select-rir-routine" data-routine="${escapeHtml(routine.key)}">${escapeHtml(routine.name)}</button>`).join("")}</div>
+          <div class="rir-summary">
+            <div><small>RIR MEDIO</small><strong>${formatNumber(latest.averageRir)}</strong></div>
+            <div><small>EN ZONA 1–3</small><strong>${latest.inTargetPercent}%</strong></div>
+            <div><small>CAMBIO</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${formatNumber(change)}`}</strong></div>
+          </div>
+          <div class="rir-zone" aria-label="Zona recomendada de RIR 1 a 3"><span>0</span><i><b></b></i><span>5</span><small>ZONA DE TRABAJO 1–3</small></div>
+          <div class="rir-timeline">${selected.sessions.slice(-6).reverse().map((session, index) => rirSessionRow(session, index === 0)).join("")}</div>
+          ${selected.sessions.length === 1 ? '<div class="notice rir-baseline"><strong>Esta es tu línea base.</strong> La tendencia aparecerá cuando repitas esta rutina.</div>' : ""}
+          <div class="rir-exercise-block"><div><p class="section-label">ÚLTIMA SESIÓN</p><h3>RIR por ejercicio</h3></div><div class="rir-exercises">${latest.exercises.map(rirExerciseRow).join("")}</div></div>
+        ` : emptyState("Registra una sesión para comenzar a comparar tu RIR por rutina.")}
+      </section>
       <aside class="card accent"><p class="section-label">SETTA COACH</p><h2>${escapeHtml(coachSummary().title)}</h2><p class="muted">${escapeHtml(coachSummary().text)}</p>${routines[0] ? `<button class="btn full" data-action="repeat-routine" data-routine="${escapeHtml(routines[0].key)}">Preparar ${escapeHtml(routines[0].name)}</button>` : ""}</aside>
     </div>
   `;
@@ -402,7 +447,7 @@ function renderTutorial() {
     ["SETTA Coach", "Antes de repetir una rutina, registra energía, recuperación y molestias."],
     ["Registro progresivo", "SETTA muestra un ejercicio a la vez y acepta pesos decimales."],
     ["RIR", "Registra cuántas repeticiones te quedaban con buena técnica."],
-    ["Progreso e Historial", "Compara el 1RM estimado y corrige cualquier sesión guardada."],
+    ["Progreso e Historial", "Compara tu RIR por rutina y corrige cualquier sesión guardada."],
     ["Perfil", "Puedes repetir este tutorial y actualizar tu punto de partida cuando quieras."],
   ];
   const [title, text] = steps[state.tutorialStep];
@@ -457,6 +502,69 @@ function exerciseProgress() {
     }
   }
   return [...map.values()].sort((a,b) => b.oneRm - a.oneRm);
+}
+
+function latestEffortSignal() {
+  const workout = state.workouts[0];
+  const sets = workout?.sets || [];
+  if (!sets.length) return null;
+  const rirs = sets.map((set) => Number(set.rir)).filter(Number.isFinite);
+  if (!rirs.length) return null;
+  const average = rirs.reduce((sum, value) => sum + value, 0) / rirs.length;
+  const inTarget = rirs.filter((value) => value >= 1 && value <= 3).length;
+  return { workout, average, inTargetPercent: Math.round((inTarget / rirs.length) * 100) };
+}
+
+function rirRoutineGroups() {
+  const groups = new Map();
+  for (const workout of [...state.workouts].reverse()) {
+    const key = workout.name.trim().toLocaleLowerCase("es");
+    if (!groups.has(key)) groups.set(key, { key, name: workout.name, sessions: [] });
+    const sets = (workout.sets || []).filter((set) => Number.isFinite(Number(set.rir)));
+    if (!sets.length) continue;
+    const averageRir = sets.reduce((sum, set) => sum + Number(set.rir), 0) / sets.length;
+    const inTarget = sets.filter((set) => Number(set.rir) >= 1 && Number(set.rir) <= 3).length;
+    const byExercise = new Map();
+    for (const set of sets) {
+      const item = byExercise.get(set.exercise) || { exercise: set.exercise, values: [] };
+      item.values.push(Number(set.rir));
+      byExercise.set(set.exercise, item);
+    }
+    groups.get(key).sessions.push({
+      id: workout.id,
+      date: workout.workoutDate,
+      averageRir,
+      inTargetPercent: Math.round((inTarget / sets.length) * 100),
+      setCount: sets.length,
+      exercises: [...byExercise.values()].map((item) => ({
+        exercise: item.exercise,
+        averageRir: item.values.reduce((sum, value) => sum + value, 0) / item.values.length,
+      })),
+    });
+  }
+  const preferredOrder = ["chest day", "back day", "leg day"];
+  return [...groups.values()]
+    .filter((group) => group.sessions.length)
+    .sort((a, b) => {
+      const ai = preferredOrder.indexOf(a.key);
+      const bi = preferredOrder.indexOf(b.key);
+      if (ai !== -1 || bi !== -1) return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+      return a.name.localeCompare(b.name, "es");
+    });
+}
+
+function rirSessionRow(session, latest) {
+  const position = Math.max(0, Math.min(100, (session.averageRir / 5) * 100));
+  return `<article class="rir-session ${latest ? "latest" : ""}">
+    <div><strong>${formatDate(session.date)}</strong><small>${session.setCount} series · ${session.inTargetPercent}% en zona</small></div>
+    <div class="rir-scale" aria-label="RIR medio ${formatNumber(session.averageRir)} de 5"><span style="left:${position}%"></span></div>
+    <b>RIR ${formatNumber(session.averageRir)}</b>
+  </article>`;
+}
+
+function rirExerciseRow(item) {
+  const width = Math.max(4, Math.min(100, (item.averageRir / 5) * 100));
+  return `<div class="rir-exercise"><span class="truncate">${escapeHtml(item.exercise)}</span><i><b style="width:${width}%"></b></i><strong>${formatNumber(item.averageRir)}</strong></div>`;
 }
 
 function coachSummary() {
@@ -599,6 +707,7 @@ function bindEvents() {
 function handleAction(event) {
   const action = event.currentTarget.dataset.action;
   if (action === "tab") { state.tab = event.currentTarget.dataset.tab; render(); }
+  if (action === "select-rir-routine") { state.progressRoutine = event.currentTarget.dataset.routine; render(); }
   if (action === "new-workout") startNewWorkout();
   if (action === "repeat-routine") prepareRoutine(event.currentTarget.dataset.routine);
   if (action === "apply-routine") applyRoutine();
