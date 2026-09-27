@@ -309,7 +309,8 @@ function renderCalendar() {
   const first = new Date(Date.UTC(year, month - 1, 1));
   const offset = (first.getUTCDay() + 6) % 7;
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const title = new Intl.DateTimeFormat("es-EC", { month: "long", year: "numeric", timeZone: "UTC" }).format(first);
+  const formattedMonth = new Intl.DateTimeFormat("es-EC", { month: "long", year: "numeric", timeZone: "UTC" }).format(first);
+  const title = formattedMonth.charAt(0).toUpperCase() + formattedMonth.slice(1);
   const sessions = state.workouts.filter((workout) => workout.workoutDate === state.calendarSelectedDate);
   const counts = new Map();
   for (const workout of state.workouts) counts.set(workout.workoutDate, (counts.get(workout.workoutDate) || 0) + 1);
