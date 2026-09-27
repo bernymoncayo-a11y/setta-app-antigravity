@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v7-calendar-spacing";
+const CACHE_VERSION = "setta-shell-v8-calendar-agenda";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {
