@@ -183,6 +183,7 @@ function render() {
     ${renderModal()}
   `;
   bindEvents();
+  if (state.modal === "calendar-day") requestAnimationFrame(positionAgenda);
 }
 
 function renderAuth() {
@@ -304,33 +305,83 @@ function renderDashboard() {
   `;
 }
 
-function renderCalendar() {
+function calendarData() {
   const [year, month] = state.calendarMonth.split("-").map(Number);
   const first = new Date(Date.UTC(year, month - 1, 1));
   const offset = (first.getUTCDay() + 6) % 7;
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const formattedMonth = new Intl.DateTimeFormat("es-EC", { month: "long", year: "numeric", timeZone: "UTC" }).format(first);
   const title = formattedMonth.charAt(0).toUpperCase() + formattedMonth.slice(1);
-  const sessions = state.workouts.filter((workout) => workout.workoutDate === state.calendarSelectedDate);
   const counts = new Map();
   for (const workout of state.workouts) counts.set(workout.workoutDate, (counts.get(workout.workoutDate) || 0) + 1);
+  return { year, month, days, offset, title, counts };
+}
+
+function renderCalendar() {
+  const { title, counts } = calendarData();
+  const sessions = [...counts.entries()].filter(([date]) => date.startsWith(state.calendarMonth));
+  const total = sessions.reduce((sum, [, count]) => sum + count, 0);
+  const latest = sessions.sort(([a], [b]) => b.localeCompare(a)).slice(0, 3);
+  return `<article class="card calendar-card"><div class="calendar-heading"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><span class="calendar-counter">${total} ${total === 1 ? "sesión" : "sesiones"}</span></div>
+    <p class="calendar-intro">${escapeHtml(title)} · explora tus días de entrenamiento.</p>
+    <div class="calendar-preview">${latest.length ? latest.map(([date, count]) => `<span><b>${date.slice(-2)}</b><small>${count === 1 ? "Rutina" : `${count} rutinas`}</small></span>`).join("") : '<span><b>—</b><small>Aún sin sesiones</small></span>'}</div>
+    <button class="btn secondary full calendar-open" data-action="open-calendar">Abrir calendario <span aria-hidden="true">↗</span></button></article>`;
+}
+
+function renderCalendarModal() {
+  const { days, offset, title, counts } = calendarData();
   const cells = Array.from({ length: offset }, () => '<span class="calendar-blank" aria-hidden="true"></span>');
   for (let day = 1; day <= days; day += 1) {
     const date = `${state.calendarMonth}-${String(day).padStart(2, "0")}`;
     const count = counts.get(date) || 0;
     cells.push(`<button type="button" class="calendar-day ${date === today() ? "is-today" : ""} ${date === state.calendarSelectedDate ? "is-selected" : ""}" data-action="calendar-day" data-date="${date}" aria-label="${formatDate(date)}${count ? `, ${count} ${count === 1 ? "sesión" : "sesiones"}` : ", sin sesiones"}" aria-pressed="${date === state.calendarSelectedDate}"><span>${day}</span>${count ? `<i aria-hidden="true">${count > 1 ? count : ""}</i>` : ""}</button>`);
   }
-  return `<article class="card calendar-card"><div class="calendar-heading"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><button class="calendar-today" data-action="calendar-today">Hoy</button></div>
-    <div class="calendar-month"><strong>${escapeHtml(title)}</strong><div><button data-action="calendar-prev" aria-label="Mes anterior">‹</button><button data-action="calendar-next" aria-label="Mes siguiente">›</button></div></div>
-    <div class="calendar-weekdays">${["L", "M", "X", "J", "V", "S", "D"].map((day) => `<span>${day}</span>`).join("")}</div>
-    <div class="calendar-grid">${cells.join("")}</div>
-    <div class="calendar-detail" aria-live="polite"><p class="section-label">${state.calendarSelectedDate ? formatDate(state.calendarSelectedDate) : "ELIGE UN DÍA"}</p>
-    ${state.calendarSelectedDate && sessions.length ? sessions.map((workout) => {
-      const exercises = [...new Set((workout.sets || []).map((set) => set.exercise))];
-      const key = workout.name.trim().toLocaleLowerCase("es");
-      return `<div class="calendar-record"><button class="calendar-session" data-action="calendar-routine" data-routine="${escapeHtml(key)}" aria-label="Ver progreso de ${escapeHtml(workout.name)}"><span><strong>${escapeHtml(workout.name)}</strong><small>${workout.durationMinutes} min · ${exercises.length} ejercicios · ${(workout.sets || []).length} series</small></span><b aria-hidden="true">↗</b></button><div class="calendar-set-list">${(workout.sets || []).map((set) => `<div><span>${escapeHtml(set.exercise)}</span><small>${formatNumber(set.weight)} kg × ${set.reps} · RIR ${formatNumber(set.rir)}</small></div>`).join("")}</div></div>`;
-    }).join("") : `<p class="muted">${state.calendarSelectedDate ? "No registraste entrenamientos este día." : "Selecciona un día para ver sus entrenamientos."}</p>`}</div>
-  </article>`;
+  return `<div class="modal-backdrop calendar-backdrop"><section class="modal calendar-modal" role="dialog" aria-modal="true" aria-label="Calendario de entrenamientos">
+    <header class="calendar-modal-head"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><button class="calendar-close" data-action="close-modal" aria-label="Cerrar calendario">×</button></header>
+    <div class="calendar-modal-body"><div class="calendar-month"><strong>${escapeHtml(title)}</strong><div><button data-action="calendar-prev" aria-label="Mes anterior">‹</button><button data-action="calendar-next" aria-label="Mes siguiente">›</button></div></div>
+    <div class="calendar-weekdays">${["L", "M", "X", "J", "V", "S", "D"].map((day) => `<span>${day}</span>`).join("")}</div><div class="calendar-grid">${cells.join("")}</div>
+    <p class="calendar-hint">Toca un día para ver tus rutinas por hora.</p></div></section></div>`;
+}
+
+function workoutClock(workout) {
+  if (!workout.createdAt) return null;
+  const raw = String(workout.createdAt).replace(" ", "T");
+  const instant = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : `${raw}Z`);
+  if (Number.isNaN(instant.getTime())) return null;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23", timeZone:"America/Guayaquil" }).formatToParts(instant).map((part) => [part.type, part.value]));
+  if (`${parts.year}-${parts.month}-${parts.day}` !== workout.workoutDate) return null;
+  return { minutes:Number(parts.hour) * 60 + Number(parts.minute), label:`${parts.hour}:${parts.minute}` };
+}
+
+function renderDayModal() {
+  const { days, title, counts } = calendarData();
+  const columns = Array.from({ length: days }, (_, index) => {
+    const date = `${state.calendarMonth}-${String(index+1).padStart(2,"0")}`;
+    const weekday = new Intl.DateTimeFormat("es-EC", { weekday:"short", timeZone:"UTC" }).format(new Date(`${date}T12:00:00Z`));
+    const workouts = state.workouts.filter((workout) => workout.workoutDate === date);
+    let previousTop = -100;
+    const cards = workouts.map((workout) => {
+      const clock = workoutClock(workout);
+      const top = Math.max(clock ? clock.minutes * .6 : 874, previousTop + 100);
+      previousTop = top;
+      const exerciseCount = new Set((workout.sets || []).map((set) => set.exercise)).size;
+      return `<button class="agenda-event" style="top:${Math.min(top, 894)}px" data-action="calendar-routine" data-routine="${escapeHtml(workout.name.trim().toLocaleLowerCase("es"))}" aria-label="${escapeHtml(workout.name)}, ${formatDate(date)}. Ver progreso"><small>${clock?.label || "Hora no disponible"}</small><strong>${escapeHtml(workout.name)}</strong><span>${exerciseCount} ejercicios · ${workout.durationMinutes} min</span><b aria-hidden="true">↗</b></button>`;
+    }).join("");
+    return `<div class="agenda-column ${date === state.calendarSelectedDate ? "is-selected" : ""}" data-date="${date}"><button class="agenda-day" data-action="agenda-select-day" data-date="${date}" aria-pressed="${date === state.calendarSelectedDate}"><small>${escapeHtml(weekday)}</small><strong>${index+1}</strong>${counts.get(date) ? '<i aria-hidden="true"></i>' : ""}</button><div class="agenda-lane">${cards}</div></div>`;
+  }).join("");
+  const hours = Array.from({ length:25 }, (_, hour) => `<span style="top:${hour*36}px">${String(hour).padStart(2,"0")}:00</span>`).join("");
+  return `<div class="modal-backdrop calendar-backdrop"><section class="modal agenda-modal" role="dialog" aria-modal="true" aria-label="Entrenamientos por día y hora">
+    <header class="agenda-head"><div><p class="section-label">${escapeHtml(title)}</p><h2>${formatDate(state.calendarSelectedDate)}</h2><small>Desliza los días y toca una rutina para ver su progreso.</small></div><div><button data-action="calendar-back" aria-label="Volver al calendario">←</button><button data-action="close-modal" aria-label="Cerrar agenda">×</button></div></header>
+    <div class="agenda-scroll"><div class="agenda-axis"><div class="agenda-axis-head">HORA</div><div class="agenda-hours">${hours}</div></div><div class="agenda-board">${columns}</div></div></section></div>`;
+}
+
+function positionAgenda() {
+  const scroll = document.querySelector(".agenda-scroll");
+  const selected = document.querySelector(".agenda-column.is-selected");
+  if (!scroll || !selected) return;
+  scroll.scrollLeft = Math.max(0, selected.offsetLeft - scroll.clientWidth / 2);
+  const event = selected.querySelector(".agenda-event");
+  scroll.scrollTop = Math.max(0, (event ? parseFloat(event.style.top) : 540) - 110);
 }
 
 function moveCalendarMonth(delta) {
@@ -472,6 +523,8 @@ function workoutRow(workout) {
 }
 
 function renderModal() {
+  if (state.modal === "calendar") return renderCalendarModal();
+  if (state.modal === "calendar-day") return renderDayModal();
   if (state.modal === "profile") return renderProfileModal();
   if (state.modal === "tutorial") return renderTutorial();
   return "";
@@ -723,6 +776,9 @@ function restoreDraft() {
 
 function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((element) => element.addEventListener("click", handleAction));
+  document.querySelector(".calendar-backdrop")?.addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) { state.modal = null; render(); }
+  });
   document.querySelectorAll("[data-train]").forEach((element) => element.addEventListener("input", () => {
     const key = element.dataset.train;
     if (key === "exerciseCount") resizeExercises(Number(element.value));
@@ -751,11 +807,13 @@ function bindEvents() {
 
 function handleAction(event) {
   const action = event.currentTarget.dataset.action;
+  if (action === "open-calendar") { state.modal = "calendar"; render(); }
   if (action === "calendar-prev") moveCalendarMonth(-1);
   if (action === "calendar-next") moveCalendarMonth(1);
-  if (action === "calendar-today") { state.calendarSelectedDate = today(); state.calendarMonth = today().slice(0, 7); render(); }
-  if (action === "calendar-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; render(); }
-  if (action === "calendar-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
+  if (action === "calendar-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; state.modal = "calendar-day"; render(); }
+  if (action === "calendar-back") { state.modal = "calendar"; render(); }
+  if (action === "agenda-select-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; render(); }
+  if (action === "calendar-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
   if (action === "tab") { state.tab = event.currentTarget.dataset.tab; render(); }
   if (action === "select-rir-routine") { state.progressRoutine = event.currentTarget.dataset.routine; render(); }
   if (action === "new-workout") startNewWorkout();
@@ -842,6 +900,9 @@ function showFatalRecovery(error) {
 
 window.addEventListener("error", (event) => showFatalRecovery(event.error || event.message));
 window.addEventListener("unhandledrejection", (event) => showFatalRecovery(event.reason));
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && ["calendar", "calendar-day"].includes(state.modal)) { state.modal = null; render(); }
+});
 
 window.addEventListener("focus", async () => {
   const registration = await navigator.serviceWorker?.getRegistration();
