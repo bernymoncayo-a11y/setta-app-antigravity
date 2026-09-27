@@ -96,7 +96,7 @@ input:focus, select:focus, textarea:focus { border-color: rgba(255,157,46,.55); 
 .calendar-preview small { color:var(--muted); font-size:11px; }
 .calendar-open { margin-top:16px; justify-content:space-between; color:var(--text); }
 .calendar-backdrop { padding:14px; }
-.calendar-modal { width:min(100%,470px); overflow:hidden; }
+.modal.calendar-modal { width:min(100%,470px); overflow:hidden; }
 .calendar-modal-head, .agenda-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:20px; border-bottom:1px solid var(--line); }
 .calendar-modal-head h2, .agenda-head h2 { margin:4px 0 0; }
 .calendar-close, .agenda-head button, .calendar-month button { display:grid; place-items:center; flex:none; width:40px; height:40px; border:1px solid var(--line); border-radius:12px; background:var(--surface); cursor:pointer; font-size:22px; }
@@ -114,7 +114,9 @@ input:focus, select:focus, textarea:focus { border-color: rgba(255,157,46,.55); 
 .calendar-day.is-selected i { background:var(--primary-ink); color:var(--primary-ink); }
 .calendar-day i:not(:empty) { width:auto; height:auto; bottom:0; background:transparent; }
 .calendar-hint { margin:19px 0 0; color:var(--muted); font-size:12px; }
-.agenda-modal { width:min(100%,1050px); overflow:hidden; }
+.modal.agenda-modal { width:min(100%,1050px); overflow:hidden; }
+.progress-selection { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:16px 0 0; padding:10px 12px; border-radius:12px; background:rgba(255,157,46,.08); color:var(--primary); font-size:12px; font-weight:800; }
+.progress-selection button { border:0; background:transparent; color:var(--text); cursor:pointer; font-size:12px; }
 .agenda-head { min-height:94px; }
 .agenda-head .section-label { margin:0; }
 .agenda-head h2 { font-size:23px; }
