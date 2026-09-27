@@ -14,6 +14,7 @@ const state = {
   workouts: [],
   tab: "dashboard",
   progressRoutine: null,
+  progressSessionId: null,
   calendarMonth: today().slice(0, 7),
   calendarSelectedDate: today(),
   migrationToken: new URLSearchParams(location.search).get("sites_migration"),
@@ -365,7 +366,7 @@ function renderDayModal() {
       const top = Math.max(clock ? clock.minutes * .6 : 874, previousTop + 100);
       previousTop = top;
       const exerciseCount = new Set((workout.sets || []).map((set) => set.exercise)).size;
-      return `<button class="agenda-event" style="top:${Math.min(top, 894)}px" data-action="calendar-routine" data-routine="${escapeHtml(workout.name.trim().toLocaleLowerCase("es"))}" aria-label="${escapeHtml(workout.name)}, ${formatDate(date)}. Ver progreso"><small>${clock?.label || "Hora no disponible"}</small><strong>${escapeHtml(workout.name)}</strong><span>${exerciseCount} ejercicios · ${workout.durationMinutes} min</span><b aria-hidden="true">↗</b></button>`;
+      return `<button class="agenda-event" style="top:${Math.min(top, 894)}px" data-action="calendar-routine" data-routine="${escapeHtml(workout.name.trim().toLocaleLowerCase("es"))}" data-id="${workout.id}" aria-label="${escapeHtml(workout.name)}, ${formatDate(date)}. Ver progreso"><small>${clock?.label || "Hora no disponible"}</small><strong>${escapeHtml(workout.name)}</strong><span>${exerciseCount} ejercicios · ${workout.durationMinutes} min</span><b aria-hidden="true">↗</b></button>`;
     }).join("");
     return `<div class="agenda-column ${date === state.calendarSelectedDate ? "is-selected" : ""}" data-date="${date}"><button class="agenda-day" data-action="agenda-select-day" data-date="${date}" aria-pressed="${date === state.calendarSelectedDate}"><small>${escapeHtml(weekday)}</small><strong>${index+1}</strong>${counts.get(date) ? '<i aria-hidden="true"></i>' : ""}</button><div class="agenda-lane">${cards}</div></div>`;
   }).join("");
@@ -483,9 +484,12 @@ function renderProgress() {
     state.progressRoutine = routineGroups[0]?.key || null;
   }
   const selected = routineGroups.find((routine) => routine.key === state.progressRoutine);
-  const latest = selected?.sessions.at(-1);
-  const previous = selected?.sessions.at(-2);
-  const change = latest && previous ? latest.averageRir - previous.averageRir : null;
+  const sessionIndex = selected?.sessions.findIndex((session) => String(session.id) === String(state.progressSessionId)) ?? -1;
+  const currentIndex = sessionIndex >= 0 ? sessionIndex : (selected?.sessions.length || 0) - 1;
+  const currentSession = selected?.sessions[currentIndex];
+  const previous = selected?.sessions[currentIndex - 1];
+  const change = currentSession && previous ? currentSession.averageRir - previous.averageRir : null;
+  const timeline = selected?.sessions.slice(Math.max(0, currentIndex - 5), currentIndex + 1).reverse() || [];
   const routines = deriveRoutines();
   return `
     <div class="page-head"><div><p class="section-label">ANÁLISIS</p><h1 class="page-title">Tu progreso</h1><p class="muted">Observa cómo cambia tu esfuerzo sin mezclar rutinas distintas.</p></div></div>
@@ -494,15 +498,16 @@ function renderProgress() {
         <p class="section-label">PROGRESO DE RIR</p><h2>Esfuerzo por rutina</h2>
         ${routineGroups.length ? `
           <div class="routine-switcher" role="tablist" aria-label="Seleccionar rutina">${routineGroups.map((routine) => `<button role="tab" aria-selected="${routine.key === state.progressRoutine}" class="${routine.key === state.progressRoutine ? "active" : ""}" data-action="select-rir-routine" data-routine="${escapeHtml(routine.key)}">${escapeHtml(routine.name)}</button>`).join("")}</div>
+          ${state.progressSessionId && sessionIndex >= 0 ? `<p class="progress-selection">Sesión del ${formatDate(currentSession.date)} <button data-action="progress-latest">Ver la más reciente →</button></p>` : ""}
           <div class="rir-summary">
-            <div><small>RIR MEDIO</small><strong>${formatNumber(latest.averageRir)}</strong></div>
-            <div><small>EN ZONA 1–3</small><strong>${latest.inTargetPercent}%</strong></div>
+            <div><small>RIR MEDIO</small><strong>${formatNumber(currentSession.averageRir)}</strong></div>
+            <div><small>EN ZONA 1–3</small><strong>${currentSession.inTargetPercent}%</strong></div>
             <div><small>CAMBIO</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${formatNumber(change)}`}</strong></div>
           </div>
           <div class="rir-zone" aria-label="Zona recomendada de RIR 1 a 3"><span>0</span><i><b></b></i><span>5</span><small>ZONA DE TRABAJO 1–3</small></div>
-          <div class="rir-timeline">${selected.sessions.slice(-6).reverse().map((session, index) => rirSessionRow(session, index === 0)).join("")}</div>
+          <div class="rir-timeline">${timeline.map((session) => rirSessionRow(session, session.id === currentSession.id)).join("")}</div>
           ${selected.sessions.length === 1 ? '<div class="notice rir-baseline"><strong>Esta es tu línea base.</strong> La tendencia aparecerá cuando repitas esta rutina.</div>' : ""}
-          <div class="rir-exercise-block"><div><p class="section-label">ÚLTIMA SESIÓN</p><h3>RIR por ejercicio</h3></div><div class="rir-exercises">${latest.exercises.map(rirExerciseRow).join("")}</div></div>
+          <div class="rir-exercise-block"><div><p class="section-label">${state.progressSessionId && sessionIndex >= 0 ? "SESIÓN ELEGIDA" : "ÚLTIMA SESIÓN"}</p><h3>RIR por ejercicio</h3></div><div class="rir-exercises">${currentSession.exercises.map(rirExerciseRow).join("")}</div></div>
         ` : emptyState("Registra una sesión para comenzar a comparar tu RIR por rutina.")}
       </section>
       <aside class="card accent"><p class="section-label">SETTA COACH</p><h2>${escapeHtml(coachSummary().title)}</h2><p class="muted">${escapeHtml(coachSummary().text)}</p>${routines[0] ? `<button class="btn full" data-action="repeat-routine" data-routine="${escapeHtml(routines[0].key)}">Preparar ${escapeHtml(routines[0].name)}</button>` : ""}</aside>
@@ -813,9 +818,10 @@ function handleAction(event) {
   if (action === "calendar-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; state.modal = "calendar-day"; render(); }
   if (action === "calendar-back") { state.modal = "calendar"; render(); }
   if (action === "agenda-select-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; render(); }
-  if (action === "calendar-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
-  if (action === "tab") { state.tab = event.currentTarget.dataset.tab; render(); }
-  if (action === "select-rir-routine") { state.progressRoutine = event.currentTarget.dataset.routine; render(); }
+  if (action === "calendar-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.progressSessionId = event.currentTarget.dataset.id; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
+  if (action === "tab") { state.tab = event.currentTarget.dataset.tab; if (state.tab === "progress") state.progressSessionId = null; render(); }
+  if (action === "select-rir-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.progressSessionId = null; render(); }
+  if (action === "progress-latest") { state.progressSessionId = null; render(); }
   if (action === "new-workout") startNewWorkout();
   if (action === "repeat-routine") prepareRoutine(event.currentTarget.dataset.routine);
   if (action === "apply-routine") applyRoutine();
