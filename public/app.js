@@ -14,6 +14,8 @@ const state = {
   workouts: [],
   tab: "dashboard",
   progressRoutine: null,
+  calendarMonth: today().slice(0, 7),
+  calendarSelectedDate: today(),
   migrationToken: new URLSearchParams(location.search).get("sites_migration"),
   authMode: "login",
   modal: null,
@@ -70,6 +72,13 @@ function formatDate(value) {
 
 function formatNumber(value) {
   return new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 }).format(Number(value || 0));
+}
+
+function parseWeight(value) {
+  const raw = String(value ?? "").trim().replace(",", ".");
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw)) return null;
+  const number = Number(raw);
+  return Number.isFinite(number) && number >= 0 && number <= 2000 ? number : null;
 }
 
 function brandMark(extraClass = "") {
@@ -268,7 +277,6 @@ function renderDashboard() {
   const week = currentWeek();
   const trained = new Set(state.workouts.map((workout) => workout.workoutDate).filter((date) => week.some((day) => day.date === date)));
   const goal = state.profile?.daysPerWeek || 3;
-  const latest = state.workouts.slice(0, 3);
   const effort = latestEffortSignal();
   const recommendation = coachSummary();
 
@@ -287,16 +295,48 @@ function renderDashboard() {
       </article>
     </div>
     <div class="grid dashboard" style="margin-top:18px">
-      <article class="card">
-        <p class="section-label">ÚLTIMA ACTIVIDAD</p><h2>Entrenamientos recientes</h2>
-        <div class="list" style="margin-top:16px">${latest.length ? latest.map(workoutRow).join("") : emptyState("Registra tu primera sesión para activar el historial.")}</div>
-      </article>
+      ${renderCalendar()}
       <aside class="card accent">
         <span class="metric-icon">✦</span><p class="section-label" style="margin-top:22px">SETTA COACH</p><h2>${escapeHtml(recommendation.title)}</h2><p class="muted">${escapeHtml(recommendation.text)}</p>
         ${state.workouts.length ? '<button class="btn ghost" data-action="tab" data-tab="progress">Abrir Coach →</button>' : ""}
       </aside>
     </div>
   `;
+}
+
+function renderCalendar() {
+  const [year, month] = state.calendarMonth.split("-").map(Number);
+  const first = new Date(Date.UTC(year, month - 1, 1));
+  const offset = (first.getUTCDay() + 6) % 7;
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const title = new Intl.DateTimeFormat("es-EC", { month: "long", year: "numeric", timeZone: "UTC" }).format(first);
+  const sessions = state.workouts.filter((workout) => workout.workoutDate === state.calendarSelectedDate);
+  const counts = new Map();
+  for (const workout of state.workouts) counts.set(workout.workoutDate, (counts.get(workout.workoutDate) || 0) + 1);
+  const cells = Array.from({ length: offset }, () => '<span class="calendar-blank" aria-hidden="true"></span>');
+  for (let day = 1; day <= days; day += 1) {
+    const date = `${state.calendarMonth}-${String(day).padStart(2, "0")}`;
+    const count = counts.get(date) || 0;
+    cells.push(`<button type="button" class="calendar-day ${date === today() ? "is-today" : ""} ${date === state.calendarSelectedDate ? "is-selected" : ""}" data-action="calendar-day" data-date="${date}" aria-label="${formatDate(date)}${count ? `, ${count} ${count === 1 ? "sesión" : "sesiones"}` : ", sin sesiones"}" aria-pressed="${date === state.calendarSelectedDate}"><span>${day}</span>${count ? `<i aria-hidden="true">${count > 1 ? count : ""}</i>` : ""}</button>`);
+  }
+  return `<article class="card calendar-card"><div class="calendar-heading"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><button class="calendar-today" data-action="calendar-today">Hoy</button></div>
+    <div class="calendar-month"><strong>${escapeHtml(title)}</strong><div><button data-action="calendar-prev" aria-label="Mes anterior">‹</button><button data-action="calendar-next" aria-label="Mes siguiente">›</button></div></div>
+    <div class="calendar-weekdays">${["L", "M", "X", "J", "V", "S", "D"].map((day) => `<span>${day}</span>`).join("")}</div>
+    <div class="calendar-grid">${cells.join("")}</div>
+    <div class="calendar-detail" aria-live="polite"><p class="section-label">${state.calendarSelectedDate ? formatDate(state.calendarSelectedDate) : "ELIGE UN DÍA"}</p>
+    ${state.calendarSelectedDate && sessions.length ? sessions.map((workout) => {
+      const exercises = [...new Set((workout.sets || []).map((set) => set.exercise))];
+      const key = workout.name.trim().toLocaleLowerCase("es");
+      return `<div class="calendar-record"><button class="calendar-session" data-action="calendar-routine" data-routine="${escapeHtml(key)}" aria-label="Ver progreso de ${escapeHtml(workout.name)}"><span><strong>${escapeHtml(workout.name)}</strong><small>${workout.durationMinutes} min · ${exercises.length} ejercicios · ${(workout.sets || []).length} series</small></span><b aria-hidden="true">↗</b></button><div class="calendar-set-list">${(workout.sets || []).map((set) => `<div><span>${escapeHtml(set.exercise)}</span><small>${formatNumber(set.weight)} kg × ${set.reps} · RIR ${formatNumber(set.rir)}</small></div>`).join("")}</div></div>`;
+    }).join("") : `<p class="muted">${state.calendarSelectedDate ? "No registraste entrenamientos este día." : "Selecciona un día para ver sus entrenamientos."}</p>`}</div>
+  </article>`;
+}
+
+function moveCalendarMonth(delta) {
+  const [year, month] = state.calendarMonth.split("-").map(Number);
+  state.calendarMonth = new Date(Date.UTC(year, month - 1 + delta, 1)).toISOString().slice(0, 7);
+  state.calendarSelectedDate = null;
+  render();
 }
 
 function renderTrain() {
@@ -346,7 +386,7 @@ function renderWorkoutDetails() {
         <label class="field">Nombre de la sesión<input data-train="name" value="${escapeHtml(train.name)}" placeholder="Ej. Push Day" /></label>
         <label class="field">Fecha<input data-train="workoutDate" type="date" value="${escapeHtml(train.workoutDate)}" /></label>
         <label class="field">Grupo principal<select data-train="muscleGroup">${muscleOptions(train.muscleGroup)}</select></label>
-        <label class="field">N.º de ejercicios<select data-train="exerciseCount">${Array.from({length:10},(_,index)=>`<option ${train.exercises.length === index + 1 ? "selected" : ""}>${index+1}</option>`).join("")}</select></label>
+        <label class="field">N.º de ejercicios<select data-train="exerciseCount">${Array.from({length:Math.max(10,train.exercises.length)},(_,index)=>`<option ${train.exercises.length === index + 1 ? "selected" : ""}>${index+1}</option>`).join("")}</select></label>
         <label class="field">Duración (min)<input data-train="durationMinutes" type="number" min="1" value="${escapeHtml(train.durationMinutes)}" /></label>
       </div>
       <div class="editor-actions"><button class="btn ghost" data-action="cancel-train">Cancelar</button><button class="btn" data-action="continue-exercises">Continuar a ejercicios →</button></div>
@@ -373,6 +413,7 @@ function renderExerciseEditor() {
       <button class="btn ghost full" data-action="add-set" style="margin-top:10px">＋ Añadir serie</button>
       <div class="editor-actions"><button class="btn ghost" data-action="previous-exercise">← ${index ? "Anterior" : "Datos"}</button>${finished ? "" : '<button class="btn" data-action="next-exercise">Siguiente ejercicio →</button>'}</div>
     </section>
+    ${finished ? '<button class="btn secondary full add-exercise" data-action="add-exercise">＋ Añadir otro ejercicio a esta rutina</button>' : ""}
     ${finished ? `<section class="card" style="margin-top:14px"><label class="field">Notas opcionales<textarea data-train="notes" placeholder="Técnica, sensaciones o algo para recordar...">${escapeHtml(train.notes)}</textarea></label></section>` : ""}
     ${finished && complete ? `<div class="save-panel"><div><strong>Sesión completa</strong><small class="muted" style="display:block;margin-top:4px">Revisa y guarda cuando estés listo.</small></div><button class="btn" data-action="save-workout">${train.editingIds.length ? "Guardar cambios" : "Guardar entrenamiento"}</button></div>` : ""}
     ${finished && !complete ? `<div class="notice warning" style="margin-top:14px;text-align:center">Aún falta completar ${train.exercises.length - done} ${train.exercises.length - done === 1 ? "ejercicio" : "ejercicios"}.</div>` : ""}
@@ -381,7 +422,7 @@ function renderExerciseEditor() {
 }
 
 function setRow(set, index) {
-  return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">Peso<input data-set="weight" data-set-index="${index}" type="number" step="any" min="0" inputmode="decimal" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""}>×</button></div>`;
+  return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">Kg<input data-set="weight" data-set-index="${index}" type="text" inputmode="decimal" autocomplete="off" placeholder="12,5" aria-label="Peso en kg para serie ${index+1}, admite decimales" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""} aria-label="Quitar serie ${index+1}">×</button></div>`;
 }
 
 function renderProgress() {
@@ -575,7 +616,7 @@ function coachSummary() {
 }
 
 function exerciseComplete(exercise) {
-  return Boolean(exercise.exercise.trim() && exercise.muscleGroup && exercise.sets.length && exercise.sets.every((set) => set.weight !== "" && Number(set.weight) >= 0 && Number(set.reps) >= 1 && Number(set.rir) >= 0 && Number(set.rir) <= 5));
+  return Boolean(exercise.exercise.trim() && exercise.muscleGroup && exercise.sets.length && exercise.sets.every((set) => parseWeight(set.weight) !== null && Number.isInteger(Number(set.reps)) && Number(set.reps) >= 1 && set.reps !== "" && set.rir !== "" && Number.isFinite(Number(set.rir)) && Number(set.rir) >= 0 && Number(set.rir) <= 5));
 }
 
 function prepareRoutine(key) {
@@ -634,7 +675,8 @@ function editWorkout(id) {
 
 async function saveWorkout() {
   const train = state.train;
-  const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), muscleGroup:exercise.muscleGroup, weight:Number(set.weight), reps:Number(set.reps), rir:Number(set.rir) })));
+  if (!train.exercises.length || !train.exercises.every(exerciseComplete)) return toast("Completa todos los ejercicios y revisa los pesos decimales.", "error");
+  const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), muscleGroup:exercise.muscleGroup, weight:parseWeight(set.weight), reps:Number(set.reps), rir:Number(set.rir) })));
   const payload = { saveToken:train.saveToken, name:train.name.trim(), workoutDate:train.workoutDate, durationMinutes:Number(train.durationMinutes), notes:train.notes.trim(), readiness:train.readiness, sets };
   try {
     const data = await api("/api/workouts", { method:train.editingIds.length ? "PUT" : "POST", body:JSON.stringify(train.editingIds.length ? { ...payload, ids:train.editingIds } : payload) });
@@ -642,6 +684,8 @@ async function saveWorkout() {
     const result = data.workout;
     await loadData();
     state.train = emptyTrain();
+    state.calendarMonth = result.workoutDate.slice(0, 7);
+    state.calendarSelectedDate = result.workoutDate;
     state.tab = train.editingIds.length ? "history" : "dashboard";
     toast(`${result.name} confirmado: ${result.sets.length} series guardadas.`);
     render();
@@ -706,6 +750,11 @@ function bindEvents() {
 
 function handleAction(event) {
   const action = event.currentTarget.dataset.action;
+  if (action === "calendar-prev") moveCalendarMonth(-1);
+  if (action === "calendar-next") moveCalendarMonth(1);
+  if (action === "calendar-today") { state.calendarSelectedDate = today(); state.calendarMonth = today().slice(0, 7); render(); }
+  if (action === "calendar-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; render(); }
+  if (action === "calendar-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
   if (action === "tab") { state.tab = event.currentTarget.dataset.tab; render(); }
   if (action === "select-rir-routine") { state.progressRoutine = event.currentTarget.dataset.routine; render(); }
   if (action === "new-workout") startNewWorkout();
@@ -715,6 +764,7 @@ function handleAction(event) {
   if (action === "continue-exercises") { if (!state.train.name.trim() || !state.train.workoutDate || Number(state.train.durationMinutes) < 1) return toast("Completa los datos de la sesión.","error"); state.train.stage = "exercises"; saveDraft(); render(); }
   if (action === "previous-exercise") { if (state.train.activeExercise > 0) state.train.activeExercise -= 1; else state.train.stage = "details"; render(); }
   if (action === "next-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de avanzar.","error"); state.train.activeExercise += 1; saveDraft(); render(); }
+  if (action === "add-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de añadir otro.", "error"); if (state.train.exercises.length >= 30) return toast("El máximo es 30 ejercicios por sesión.", "error"); state.train.exercises.push(blankExercise(state.train.muscleGroup)); state.train.exerciseCount = state.train.exercises.length; state.train.activeExercise = state.train.exercises.length - 1; saveDraft(); render(); }
   if (action === "add-set") { const sets = state.train.exercises[state.train.activeExercise].sets; sets.push({ ...(sets.at(-1) || {weight:"",reps:"",rir:"2"}) }); saveDraft(); render(); }
   if (action === "remove-set") { const sets = state.train.exercises[state.train.activeExercise].sets; if (sets.length > 1) sets.splice(Number(event.currentTarget.dataset.setIndex),1); saveDraft(); render(); }
   if (action === "save-workout") saveWorkout();
