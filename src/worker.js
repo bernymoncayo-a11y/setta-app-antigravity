@@ -791,16 +791,16 @@ function validateWorkout(body) {
     sets: Array.isArray(body.sets) ? body.sets.map((set) => ({
       exercise: String(set.exercise || "").trim(),
       muscleGroup: String(set.muscleGroup || "").trim(),
-      weight: Number(set.weight),
-      reps: Number(set.reps),
-      rir: Number(set.rir),
+      weight: set.weight == null || set.weight === "" ? NaN : Number(set.weight),
+      reps: set.reps == null || set.reps === "" ? NaN : Number(set.reps),
+      rir: set.rir == null || set.rir === "" ? NaN : Number(set.rir),
     })) : [],
   };
 
   if (!workout.name || !/^\d{4}-\d{2}-\d{2}$/.test(workout.workoutDate)) workout.error = "Nombre o fecha inválidos.";
   else if (!Number.isInteger(workout.durationMinutes) || workout.durationMinutes < 1) workout.error = "Duración inválida.";
   else if (!workout.sets.length) workout.error = "Registra al menos una serie.";
-  else if (workout.sets.some((set) => !set.exercise || !set.muscleGroup || set.weight < 0 || !Number.isInteger(set.reps) || set.reps < 1 || set.rir < 0 || set.rir > 5)) workout.error = "Hay una serie incompleta o inválida.";
+  else if (workout.sets.some((set) => !set.exercise || !set.muscleGroup || !Number.isFinite(set.weight) || set.weight < 0 || set.weight > 2000 || !Number.isInteger(set.reps) || set.reps < 1 || !Number.isFinite(set.rir) || set.rir < 0 || set.rir > 5)) workout.error = "Hay una serie incompleta o inválida.";
   else if (workout.readiness && (
     ![1, 2, 3, 4, 5].includes(Number(workout.readiness.energyLevel)) ||
     ![1, 2, 3, 4, 5].includes(Number(workout.readiness.recoveryLevel)) ||
