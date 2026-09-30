@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v11-fluid-guided-tour";
+const CACHE_VERSION = "setta-shell-v12-fresh-app-assets";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {
@@ -27,6 +27,20 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() => caches.match("/index.html")),
+    );
+    return;
+  }
+
+  // Keep the installed app's interface fresh while retaining offline fallback.
+  if (url.pathname === "/app.js" || url.pathname === "/styles.css") {
+    event.respondWith(
+      fetch(request, { cache: "no-store" }).then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy)));
+        }
+        return response;
+      }).catch(() => caches.match(request)),
     );
     return;
   }
