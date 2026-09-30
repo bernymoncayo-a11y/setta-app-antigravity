@@ -168,6 +168,7 @@ function render() {
 
   const initials = state.user.displayName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   const activeIndex = Math.max(0, tabs.findIndex(([value]) => value === state.tab));
+  app.classList.toggle("tour-active", state.modal === "tutorial");
   app.innerHTML = `
     <header class="app-header">
       <div class="header-inner">
@@ -561,28 +562,32 @@ function renderProfileModal() {
 }
 
 function renderTutorial() {
+  return `<div class="tour-layer" role="dialog" aria-modal="true" aria-label="Tutorial de SETTA"><div class="tour-shade"></div><div class="tour-scrim tour-scrim-top"></div><div class="tour-scrim tour-scrim-bottom"></div><div class="tour-scrim tour-scrim-left"></div><div class="tour-scrim tour-scrim-right"></div><div class="tour-spotlight" aria-hidden="true"></div><section class="tour-card" aria-live="polite">${tutorialCardContent()}</section></div>`;
+}
+
+function tutorialCardContent() {
   const steps = tutorialSteps();
   const step = steps[state.tutorialStep];
-  return `<div class="tour-layer" role="dialog" aria-modal="true" aria-label="Tutorial de SETTA"><div class="tour-shade"></div><div class="tour-spotlight" aria-hidden="true"></div><section class="tour-card" aria-live="polite"><div class="tour-top"><span class="section-label">GUÍA · ${state.tutorialStep+1}/${steps.length}</span><button data-action="skip-tutorial" aria-label="Saltar tutorial">Saltar ×</button></div><h2>${step.title}</h2><p>${step.text}</p><div class="tour-progress" aria-hidden="true">${steps.map((_, index) => `<i class="${index <= state.tutorialStep ? "active" : ""}"></i>`).join("")}</div><div class="tour-actions"><button class="btn ghost" data-action="previous-tutorial" ${state.tutorialStep ? "" : "disabled"}>← Atrás</button><button class="btn" data-action="next-tutorial">${state.tutorialStep === steps.length-1 ? "Terminar" : "Siguiente →"}</button></div></section></div>`;
+  return `<div class="tour-top"><span class="section-label">GUÍA · ${state.tutorialStep+1}/${steps.length}</span><button data-action="skip-tutorial" aria-label="Saltar tutorial">Saltar ×</button></div><h2>${step.title}</h2><p>${step.text}</p><div class="tour-progress" aria-hidden="true">${steps.map((_, index) => `<i class="${index <= state.tutorialStep ? "active" : ""}"></i>`).join("")}</div><div class="tour-actions"><button class="btn ghost" data-action="previous-tutorial" ${state.tutorialStep ? "" : "disabled"}>← Atrás</button><button class="btn" data-action="next-tutorial">${state.tutorialStep === steps.length-1 ? "Terminar" : "Siguiente →"}</button></div>`;
 }
 
 function tutorialSteps() {
   const steps = [
     { tab:"dashboard", target:".card.orange", title:"Tu semana", text:"Aquí ves cuántos días entrenaste y cuántos faltan para tu meta semanal." },
-    { tab:"dashboard", target:".calendar-card", title:"Calendario de sesiones", text:"Abre el calendario, elige un día y desliza la agenda por horas. Toca una rutina para ir al progreso de esa sesión." },
-    { tab:"dashboard", target:".card.accent", title:"SETTA Coach", text:"Las recomendaciones parten de tus sesiones y tu punto de partida. El control de esfuerzo muestra tu RIR reciente." },
+    { tab:"dashboard", target:".calendar-open", title:"Calendario de sesiones", text:"Abre el calendario, elige un día y desliza la agenda por horas. Toca una rutina para ir al progreso de esa sesión." },
+    { tab:"dashboard", target:".card.accent h2", title:"SETTA Coach", text:"Las recomendaciones parten de tus sesiones y tu punto de partida. El control de esfuerzo muestra tu RIR reciente." },
     { tab:"train", stage:"choose", target:".choice", title:"Empieza a entrenar", text:"Crea una sesión nueva. Define nombre, fecha y ejercicios; podrás añadir otros mientras registras." },
   ];
   if (state.workouts.length) {
-    steps.push({ tab:"train", stage:"choose", target:".routine-grid", title:"Reutiliza una rutina", text:"Elige una rutina guardada para recuperar sus ejercicios. Después puedes agregar más sin quedar limitado por la sesión anterior." });
-    steps.push({ tab:"train", stage:"readiness", target:".card.form-grid", title:"Cómo llegas hoy", text:"Al repetir, SETTA te pregunta por energía, recuperación y molestias antes de recomendar ajustes. Esta es una vista de ejemplo." });
+    steps.push({ tab:"train", stage:"choose", target:".routine-grid .routine-card", title:"Reutiliza una rutina", text:"Elige una rutina guardada para recuperar sus ejercicios. Después puedes agregar más sin quedar limitado por la sesión anterior." });
+    steps.push({ tab:"train", stage:"readiness", target:".card.form-grid .field", title:"Cómo llegas hoy", text:"Al repetir, SETTA te pregunta por energía, recuperación y molestias antes de recomendar ajustes. Esta es una vista de ejemplo." });
   }
   steps.push(
     { tab:"train", stage:"exercises", target:".exercise-card .grid.two", title:"Registra cada ejercicio", text:"Avanza uno por uno: anota series, repeticiones y peso. Puedes escribir 12,5 o 12.5 kg. Esta vista es de ejemplo y no se guarda." },
-    { tab:"train", stage:"exercises", target:".set-row", title:"Qué es el RIR", text:"RIR 2 significa que al acabar la serie aún podías hacer dos repeticiones con buena técnica. Busca una estimación honesta." },
+    { tab:"train", stage:"exercises", target:".set-row label.field:last-of-type", title:"Qué es el RIR", text:"RIR 2 significa que al acabar la serie aún podías hacer dos repeticiones con buena técnica. Busca una estimación honesta." },
     { tab:"train", stage:"exercises", target:".add-exercise", title:"Amplía tu rutina", text:"Al llegar al último ejercicio, usa este botón para añadir otro. Guardar entrenamiento aparece cuando completas todas las series." },
-    { tab:"progress", target:".rir-progress-card", title:"Progreso por rutina", text:"Selecciona Chest, Back o Leg Day. Compara RIR y sesiones de la misma rutina sin mezclar entrenamientos distintos." },
-    { tab:"history", target:".list", title:"Historial editable", text:"Aquí puedes revisar, editar o eliminar una sesión guardada. Los cambios en una sesión se hacen desde su lápiz." },
+    { tab:"progress", target:state.workouts.length ? ".rir-progress-card .routine-switcher" : ".rir-progress-card h2", title:"Progreso por rutina", text:"Selecciona Chest, Back o Leg Day. Compara RIR y sesiones de la misma rutina sin mezclar entrenamientos distintos." },
+    { tab:"history", target:state.workouts.length ? ".list .list-item" : ".list .empty", title:"Historial editable", text:"Aquí puedes revisar, editar o eliminar una sesión guardada. Los cambios en una sesión se hacen desde su lápiz." },
     { tab:"history", target:".avatar", title:"Tu punto de partida", text:"Toca tu perfil para revisar tus datos, editarlos y volver a abrir este tutorial cuando quieras." },
   );
   return steps;
@@ -597,6 +602,15 @@ function startTutorial() {
 
 function showTutorialStep() {
   const step = tutorialSteps()[state.tutorialStep];
+  const sameScene = document.querySelector(".tour-layer") && state.tab === step.tab &&
+    (step.tab !== "train" || state.train.stage === step.stage);
+  if (sameScene) {
+    const card = document.querySelector(".tour-card");
+    card.innerHTML = tutorialCardContent();
+    card.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", handleAction));
+    positionTutorial(true);
+    return;
+  }
   state.tab = step.tab;
   if (step.tab === "train") {
     state.train = emptyTrain();
@@ -621,23 +635,39 @@ function positionTutorial(reveal = false) {
     const rect = element.getBoundingClientRect();
     return rect.width && rect.height && getComputedStyle(element).display !== "none";
   });
-  const spotlight = document.querySelector(".tour-spotlight");
-  const card = document.querySelector(".tour-card");
+  const layer = document.querySelector(".tour-layer");
+  const spotlight = layer?.querySelector(".tour-spotlight");
+  const card = layer?.querySelector(".tour-card");
   if (!target || !spotlight || !card) return;
-  const rect = target.getBoundingClientRect();
-  if (reveal && (rect.bottom < 96 || rect.top > innerHeight - 110)) {
-    target.scrollIntoView({ behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block:"center" });
-    setTimeout(positionTutorial, 350);
+  const headerBottom = document.querySelector(".app-header")?.getBoundingClientRect().bottom || 0;
+  const mobileNav = document.querySelector(".mobile-nav");
+  const navTop = mobileNav && getComputedStyle(mobileNav).display !== "none" ? mobileNav.getBoundingClientRect().top : innerHeight;
+  const cardHeight = card.offsetHeight;
+  const usableBottom = Math.min(innerHeight, navTop) - 12;
+  if (reveal) {
+    const before = target.getBoundingClientRect();
+    const idealTop = headerBottom + 18;
+    if (before.top < idealTop || before.bottom + cardHeight + 18 > usableBottom) {
+      window.scrollBy({ top:before.top - idealTop, behavior:"auto" });
+    }
   }
   const r = target.getBoundingClientRect();
-  const left = Math.max(8, r.left - 6);
-  const top = Math.max(8, r.top - 6);
-  Object.assign(spotlight.style, { left:`${left}px`, top:`${top}px`, width:`${Math.min(r.width + 12, innerWidth - left - 8)}px`, height:`${Math.min(r.height + 12, innerHeight - top - 8)}px` });
-  document.querySelector(".tour-shade").style.display = "none";
-  const cardHeight = card.offsetHeight;
-  const below = innerHeight - r.bottom;
-  const above = r.top;
-  card.style.top = below >= cardHeight + 24 ? `${r.bottom + 12}px` : above >= cardHeight + 24 ? `${r.top - cardHeight - 12}px` : `${Math.max(12, innerHeight - cardHeight - 12)}px`;
+  const left = Math.max(8, Math.min(innerWidth - 9, r.left - 6));
+  const top = Math.max(8, Math.min(innerHeight - 9, r.top - 6));
+  const right = Math.max(left + 1, Math.min(innerWidth - 8, r.right + 6));
+  const bottom = Math.max(top + 1, Math.min(innerHeight - 8, r.bottom + 6));
+  Object.assign(spotlight.style, { left:`${left}px`, top:`${top}px`, width:`${right-left}px`, height:`${bottom-top}px` });
+  const scrim = (name, x, y, width, height) => Object.assign(layer.querySelector(`.tour-scrim-${name}`).style, {
+    left:`${x}px`, top:`${y}px`, width:`${Math.max(0,width)}px`, height:`${Math.max(0,height)}px`,
+  });
+  scrim("top", 0, 0, innerWidth, top);
+  scrim("bottom", 0, bottom, innerWidth, innerHeight-bottom);
+  scrim("left", 0, top, left, bottom-top);
+  scrim("right", right, top, innerWidth-right, bottom-top);
+  const below = r.bottom + 12;
+  const above = r.top - cardHeight - 12;
+  card.style.top = `${below + cardHeight <= usableBottom ? below : above >= headerBottom + 12 ? above : Math.max(headerBottom + 12, usableBottom - cardHeight)}px`;
+  layer.classList.add("ready");
 }
 
 function muscleOptions(selected) {
@@ -1001,10 +1031,6 @@ async function saveProfile(event) {
 }
 
 async function finishTutorial() {
-  try {
-    const { profile } = await api("/api/training-profile", { method:"PATCH", body:JSON.stringify({ action:"complete_navigation_tutorial" }) });
-    state.profile = profile;
-  } catch {}
   if (state.tutorialSnapshot) {
     state.tab = state.tutorialSnapshot.tab;
     state.train = state.tutorialSnapshot.train;
@@ -1013,6 +1039,10 @@ async function finishTutorial() {
   state.modal = null;
   state.tutorialStep = 0;
   render();
+  try {
+    const { profile } = await api("/api/training-profile", { method:"PATCH", body:JSON.stringify({ action:"complete_navigation_tutorial" }) });
+    state.profile = profile;
+  } catch { toast("No pudimos guardar que completaste la guía. Puedes retomarla desde tu perfil.", "error"); }
 }
 
 async function logout() {
@@ -1044,8 +1074,16 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && ["calendar", "calendar-day"].includes(state.modal)) { state.modal = null; render(); }
   if (event.key === "Escape" && state.modal === "tutorial") finishTutorial();
 });
-window.addEventListener("resize", () => { if (state.modal === "tutorial") positionTutorial(); });
-window.addEventListener("scroll", () => { if (state.modal === "tutorial") requestAnimationFrame(positionTutorial); }, true);
+let tutorialPositionFrame = 0;
+function scheduleTutorialPosition() {
+  if (state.modal !== "tutorial" || tutorialPositionFrame) return;
+  tutorialPositionFrame = requestAnimationFrame(() => {
+    tutorialPositionFrame = 0;
+    positionTutorial();
+  });
+}
+window.addEventListener("resize", scheduleTutorialPosition);
+window.addEventListener("scroll", scheduleTutorialPosition, true);
 
 window.addEventListener("focus", async () => {
   const registration = await navigator.serviceWorker?.getRegistration();

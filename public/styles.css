@@ -515,10 +515,16 @@ input:focus, select:focus, textarea:focus {
 .profile-summary strong { display: block; margin-top: 10px; line-height: 1.45; }
 .profile-foot { flex-wrap: wrap; align-items: center; }
 .profile-foot .btn:last-child { margin-left: auto; }
+.tour-active .layout { padding-bottom: max(130px, 100svh); }
+.tour-active .view-shell, .tour-active .view-shell > *, .tour-active .mobile-nav { animation: none !important; }
 .tour-layer { position: fixed; z-index: 110; inset: 0; pointer-events: auto; }
-.tour-shade { position: absolute; inset: 0; background: rgba(4,5,7,.72); }
-.tour-spotlight { position: fixed; border: 2px solid var(--primary); border-radius: 18px; box-shadow: 0 0 0 9999px rgba(4,5,7,.72), 0 0 26px rgba(255,157,46,.42); pointer-events: none; transition: top .28s ease, left .28s ease, width .28s ease, height .28s ease; }
-.tour-card { position: fixed; z-index: 1; left: 50%; width: min(420px, calc(100% - 24px)); max-height: calc(100svh - 24px); overflow: auto; transform: translateX(-50%); padding: 19px; border: 1px solid rgba(255,157,46,.22); border-radius: 23px; background: #191c22; box-shadow: 0 22px 75px rgba(0,0,0,.65); }
+.tour-shade, .tour-scrim { position: fixed; background: rgba(4,5,7,.72); pointer-events: none; }
+.tour-shade { inset: 0; }
+.tour-scrim, .tour-spotlight { visibility: hidden; }
+.tour-layer.ready .tour-shade { display: none; }
+.tour-layer.ready .tour-scrim, .tour-layer.ready .tour-spotlight, .tour-layer.ready .tour-card { visibility: visible; }
+.tour-spotlight { position: fixed; border: 2px solid var(--primary); border-radius: 18px; box-shadow: 0 0 20px rgba(255,157,46,.4); pointer-events: none; }
+.tour-card { position: fixed; z-index: 1; visibility: hidden; top: 50%; left: 50%; width: min(420px, calc(100% - 24px)); max-height: calc(100svh - 24px); overflow: auto; transform: translateX(-50%); padding: 19px; border: 1px solid rgba(255,157,46,.22); border-radius: 23px; background: #191c22; box-shadow: 0 22px 75px rgba(0,0,0,.65); }
 .tour-top, .tour-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .tour-top button { border: 0; background: transparent; color: var(--muted); font-size: 14px; font-weight: 800; cursor: pointer; }
 .tour-card h2 { margin: 16px 0 8px; font-size: 23px; }
