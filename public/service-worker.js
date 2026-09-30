@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v9-calendar-session-progress";
+const CACHE_VERSION = "setta-shell-v10-profile-guided-tour";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {

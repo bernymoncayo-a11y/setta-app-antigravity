@@ -21,6 +21,10 @@ const state = {
   authMode: "login",
   modal: null,
   tutorialStep: 0,
+  tutorialSnapshot: null,
+  profileStep: 0,
+  profileEditing: false,
+  profileDraft: null,
   train: emptyTrain(),
 };
 
@@ -148,8 +152,8 @@ async function loadData() {
   state.profile = profileData.profile;
   state.workouts = workoutsData.workouts || [];
   restoreDraft();
-  if (!state.profile) state.modal = "profile";
-  else if (!state.profile.navigationTutorialCompletedAt) state.modal = "tutorial";
+  if (!state.profile) openProfile();
+  else if (!state.profile.navigationTutorialCompletedAt) startTutorial();
 }
 
 function render() {
@@ -185,6 +189,7 @@ function render() {
   `;
   bindEvents();
   if (state.modal === "calendar-day") requestAnimationFrame(positionAgenda);
+  if (state.modal === "tutorial") requestAnimationFrame(() => positionTutorial(true));
 }
 
 function renderAuth() {
@@ -268,7 +273,7 @@ function navButtons(mobile = false) {
 }
 
 function renderView() {
-  if (state.tab === "train") return renderTrain();
+  if (state.tab === "train") return `${state.modal === "tutorial" && ["readiness", "exercises"].includes(state.train.stage) ? '<div class="notice" style="margin-bottom:14px">Vista de ejemplo del tutorial · nada de lo que ves aquí se guardará.</div>' : ""}${renderTrain()}`;
   if (state.tab === "progress") return renderProgress();
   if (state.tab === "history") return renderHistory();
   return renderDashboard();
@@ -536,22 +541,103 @@ function renderModal() {
 }
 
 function renderProfileModal() {
-  const p = state.profile || { age:"", weightKg:"", heightCm:"", hasTrainedBefore:false, trainingMonths:0, rirFamiliarity:"new", primaryGoal:"hypertrophy", daysPerWeek:3, sessionMinutes:60, equipment:"commercial_gym", sleepHours:7, hasLimitations:false, limitationsNote:"" };
-  return `<div class="modal-backdrop"><section class="modal"><header class="modal-head"><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Estos datos personalizan el progreso y las recomendaciones.</p></header><form id="profile-form"><div class="modal-body form-grid"><div class="grid two"><label class="field">Edad<input name="age" type="number" min="13" max="90" value="${p.age}" required /></label><label class="field">Peso (kg)<input name="weightKg" type="number" step="0.1" min="25" max="350" value="${p.weightKg}" required /></label><label class="field">Altura (cm)<input name="heightCm" type="number" min="100" max="250" value="${p.heightCm}" required /></label><label class="field">Años entrenando<input name="trainingYears" type="number" step="0.5" min="0" max="60" value="${formatNumber((p.trainingMonths || 0)/12)}" /></label><label class="field">Familiaridad con RIR<select name="rirFamiliarity"><option value="new" ${p.rirFamiliarity === "new" ? "selected" : ""}>Es nuevo para mí</option><option value="basic" ${p.rirFamiliarity === "basic" ? "selected" : ""}>Lo entiendo un poco</option><option value="confident" ${p.rirFamiliarity === "confident" ? "selected" : ""}>Lo uso con confianza</option></select></label><label class="field">Objetivo<select name="primaryGoal"><option value="strength">Ganar fuerza</option><option value="hypertrophy" ${p.primaryGoal === "hypertrophy" ? "selected" : ""}>Ganar músculo</option><option value="recomposition" ${p.primaryGoal === "recomposition" ? "selected" : ""}>Recomposición</option><option value="general" ${p.primaryGoal === "general" ? "selected" : ""}>Salud y constancia</option></select></label><label class="field">Días por semana<input name="daysPerWeek" type="number" min="1" max="7" value="${p.daysPerWeek}" required /></label><label class="field">Minutos por sesión<input name="sessionMinutes" type="number" min="15" max="240" value="${p.sessionMinutes}" required /></label><label class="field">Equipamiento<select name="equipment"><option value="commercial_gym">Gimnasio completo</option><option value="home_gym" ${p.equipment === "home_gym" ? "selected" : ""}>Gimnasio en casa</option><option value="bodyweight" ${p.equipment === "bodyweight" ? "selected" : ""}>Peso corporal</option></select></label><label class="field">Sueño promedio<input name="sleepHours" type="number" step="0.5" min="3" max="14" value="${p.sleepHours}" required /></label></div><label class="field">Dolor o limitación que debamos respetar<textarea name="limitationsNote" placeholder="Déjalo vacío si entrenas con normalidad.">${escapeHtml(p.limitationsNote)}</textarea></label>${p.rirFamiliarity === "new" ? '<div class="notice"><strong>RIR significa repeticiones en reserva.</strong> RIR 2 significa que todavía podías hacer dos repeticiones con buena técnica.</div>' : ""}${state.profile ? '<div class="grid two"><button type="button" class="btn secondary" data-action="show-tutorial">Ver tutorial</button><button type="button" class="btn danger" data-action="logout">Cerrar sesión</button></div>' : ""}</div><footer class="modal-foot">${state.profile ? '<button type="button" class="btn ghost" data-action="close-modal">Cerrar</button>' : ""}<button class="btn" type="submit">Guardar perfil</button></footer></form></section></div>`;
+  const p = state.profileDraft;
+  if (state.profile && !state.profileEditing) {
+    const profile = state.profile;
+    const goal = { strength:"Ganar fuerza", hypertrophy:"Ganar músculo", recomposition:"Recomposición", general:"Salud y constancia" }[profile.primaryGoal];
+    return `<div class="modal-backdrop profile-backdrop"><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><header class="modal-head"><button class="profile-close" data-action="close-modal" aria-label="Cerrar perfil">×</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatNumber(profile.weightKg)} kg · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div></div><footer class="modal-foot profile-foot"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
+  }
+  const step = state.profileStep;
+  const titles = ["Datos físicos", "Experiencia y RIR", "Tu plan", "Recuperación"];
+  const field = (label, key, type, attrs = "") => `<label class="field">${label}<input data-profile="${key}" type="${type}" ${attrs} value="${escapeHtml(p[key])}" /></label>`;
+  const select = (label, key, options) => `<label class="field">${label}<select data-profile="${key}">${options.map(([value, text]) => `<option value="${value}" ${p[key] === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
+  const content = [
+    `<p class="muted">Los datos con los que empezamos a leer tu progreso.</p><div class="grid two">${field("Edad", "age", "number", 'min="13" max="90" inputmode="numeric"')}${field("Peso (kg)", "weightKg", "text", 'inputmode="decimal" placeholder="72,5"')}${field("Altura (cm)", "heightCm", "number", 'min="100" max="250" inputmode="numeric"')}</div>`,
+    `<p class="muted">Tu experiencia cambia cómo SETTA explica las métricas.</p><div class="profile-choices"><button type="button" class="profile-choice ${!p.hasTrainedBefore ? "active" : ""}" data-action="profile-experience" data-value="new" aria-pressed="${!p.hasTrainedBefore}">Estoy empezando<small>Primera etapa o poca experiencia</small></button><button type="button" class="profile-choice ${p.hasTrainedBefore ? "active" : ""}" data-action="profile-experience" data-value="trained" aria-pressed="${p.hasTrainedBefore}">Ya he entrenado<small>Aunque haya tenido pausas</small></button></div>${p.hasTrainedBefore ? field("Años entrenando (aprox.)", "trainingYears", "text", 'inputmode="decimal" placeholder="2,5"') : ""}${select("Familiaridad con RIR", "rirFamiliarity", [["new","Es nuevo para mí"],["basic","Lo entiendo un poco"],["confident","Lo uso con confianza"]])}${p.rirFamiliarity === "new" ? '<div class="notice"><strong>RIR = repeticiones en reserva.</strong> Si al terminar una serie podías hacer 2 repeticiones más con buena técnica, registra RIR 2.</div>' : ""}`,
+    `<p class="muted">Ajusta el objetivo a tu disponibilidad real.</p>${select("Objetivo principal", "primaryGoal", [["strength","Ganar fuerza"],["hypertrophy","Ganar músculo"],["recomposition","Recomposición"],["general","Salud y constancia"]])}<div class="grid two">${field("Días por semana", "daysPerWeek", "number", 'min="1" max="7" inputmode="numeric"')}${field("Minutos por sesión", "sessionMinutes", "number", 'min="15" max="240" inputmode="numeric"')}</div>${select("Equipamiento", "equipment", [["commercial_gym","Gimnasio completo"],["home_gym","Gimnasio en casa"],["bodyweight","Peso corporal"]])}`,
+    `<p class="muted">SETTA tiene en cuenta tu descanso y las indicaciones que compartas.</p>${field("Sueño promedio (horas)", "sleepHours", "text", 'inputmode="decimal" placeholder="7,5"')}<label class="field">Dolor o limitación que debamos respetar<textarea data-profile="limitationsNote" maxlength="300" placeholder="Déjalo vacío si entrenas con normalidad.">${escapeHtml(p.limitationsNote)}</textarea></label><div class="notice">Puedes actualizar estos datos cuando cambie tu situación.</div>`,
+  ][step];
+  return `<div class="modal-backdrop profile-backdrop"><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><header class="modal-head"><button class="profile-close" data-action="${state.profile ? "profile-cancel" : "logout"}" aria-label="${state.profile ? "Cerrar edición" : "Salir"}">×</button><p class="section-label">SETTA COACH · ${step+1} DE 4</p><h2>Tu punto de partida</h2><div class="profile-steps" aria-hidden="true">${titles.map((title, index) => `<span class="${index <= step ? "active" : ""}"></span>`).join("")}</div></header><form id="profile-form" novalidate><div class="modal-body profile-step"><h3>${titles[step]}</h3>${content}</div><footer class="modal-foot profile-foot">${step || state.profile ? `<button type="button" class="btn ghost" data-action="profile-back">${step ? "← Atrás" : "Cancelar"}</button>` : ""}<button class="btn" type="submit">${step === 3 ? "Guardar perfil" : "Continuar →"}</button></footer></form></section></div>`;
 }
 
 function renderTutorial() {
+  const steps = tutorialSteps();
+  const step = steps[state.tutorialStep];
+  return `<div class="tour-layer" role="dialog" aria-modal="true" aria-label="Tutorial de SETTA"><div class="tour-shade"></div><div class="tour-spotlight" aria-hidden="true"></div><section class="tour-card" aria-live="polite"><div class="tour-top"><span class="section-label">GUÍA · ${state.tutorialStep+1}/${steps.length}</span><button data-action="skip-tutorial" aria-label="Saltar tutorial">Saltar ×</button></div><h2>${step.title}</h2><p>${step.text}</p><div class="tour-progress" aria-hidden="true">${steps.map((_, index) => `<i class="${index <= state.tutorialStep ? "active" : ""}"></i>`).join("")}</div><div class="tour-actions"><button class="btn ghost" data-action="previous-tutorial" ${state.tutorialStep ? "" : "disabled"}>← Atrás</button><button class="btn" data-action="next-tutorial">${state.tutorialStep === steps.length-1 ? "Terminar" : "Siguiente →"}</button></div></section></div>`;
+}
+
+function tutorialSteps() {
   const steps = [
-    ["Panel", "Tu semana, racha por días y actividad reciente viven aquí."],
-    ["Entrenar", "Crea una sesión o repite una rutina anterior con un toque."],
-    ["SETTA Coach", "Antes de repetir una rutina, registra energía, recuperación y molestias."],
-    ["Registro progresivo", "SETTA muestra un ejercicio a la vez y acepta pesos decimales."],
-    ["RIR", "Registra cuántas repeticiones te quedaban con buena técnica."],
-    ["Progreso e Historial", "Compara tu RIR por rutina y corrige cualquier sesión guardada."],
-    ["Perfil", "Puedes repetir este tutorial y actualizar tu punto de partida cuando quieras."],
+    { tab:"dashboard", target:".card.orange", title:"Tu semana", text:"Aquí ves cuántos días entrenaste y cuántos faltan para tu meta semanal." },
+    { tab:"dashboard", target:".calendar-card", title:"Calendario de sesiones", text:"Abre el calendario, elige un día y desliza la agenda por horas. Toca una rutina para ir al progreso de esa sesión." },
+    { tab:"dashboard", target:".card.accent", title:"SETTA Coach", text:"Las recomendaciones parten de tus sesiones y tu punto de partida. El control de esfuerzo muestra tu RIR reciente." },
+    { tab:"train", stage:"choose", target:".choice", title:"Empieza a entrenar", text:"Crea una sesión nueva. Define nombre, fecha y ejercicios; podrás añadir otros mientras registras." },
   ];
-  const [title, text] = steps[state.tutorialStep];
-  return `<div class="modal-backdrop"><section class="modal" style="max-width:520px"><div class="modal-body"><p class="section-label">GUÍA ${state.tutorialStep+1} DE ${steps.length}</p><h2 style="font-size:30px;margin:8px 0">${title}</h2><p class="muted" style="line-height:1.7">${text}</p><div class="progress-line" style="margin-top:22px"><span style="width:${((state.tutorialStep+1)/steps.length)*100}%"></span></div></div><footer class="modal-foot"><button class="btn ghost" data-action="skip-tutorial">Saltar tutorial</button><button class="btn" data-action="next-tutorial">${state.tutorialStep === steps.length-1 ? "Terminar" : "Siguiente"}</button></footer></section></div>`;
+  if (state.workouts.length) {
+    steps.push({ tab:"train", stage:"choose", target:".routine-grid", title:"Reutiliza una rutina", text:"Elige una rutina guardada para recuperar sus ejercicios. Después puedes agregar más sin quedar limitado por la sesión anterior." });
+    steps.push({ tab:"train", stage:"readiness", target:".card.form-grid", title:"Cómo llegas hoy", text:"Al repetir, SETTA te pregunta por energía, recuperación y molestias antes de recomendar ajustes. Esta es una vista de ejemplo." });
+  }
+  steps.push(
+    { tab:"train", stage:"exercises", target:".exercise-card .grid.two", title:"Registra cada ejercicio", text:"Avanza uno por uno: anota series, repeticiones y peso. Puedes escribir 12,5 o 12.5 kg. Esta vista es de ejemplo y no se guarda." },
+    { tab:"train", stage:"exercises", target:".set-row", title:"Qué es el RIR", text:"RIR 2 significa que al acabar la serie aún podías hacer dos repeticiones con buena técnica. Busca una estimación honesta." },
+    { tab:"train", stage:"exercises", target:".add-exercise", title:"Amplía tu rutina", text:"Al llegar al último ejercicio, usa este botón para añadir otro. Guardar entrenamiento aparece cuando completas todas las series." },
+    { tab:"progress", target:".rir-progress-card", title:"Progreso por rutina", text:"Selecciona Chest, Back o Leg Day. Compara RIR y sesiones de la misma rutina sin mezclar entrenamientos distintos." },
+    { tab:"history", target:".list", title:"Historial editable", text:"Aquí puedes revisar, editar o eliminar una sesión guardada. Los cambios en una sesión se hacen desde su lápiz." },
+    { tab:"history", target:".avatar", title:"Tu punto de partida", text:"Toca tu perfil para revisar tus datos, editarlos y volver a abrir este tutorial cuando quieras." },
+  );
+  return steps;
+}
+
+function startTutorial() {
+  if (!state.tutorialSnapshot) state.tutorialSnapshot = { tab:state.tab, train:state.train };
+  state.tutorialStep = 0;
+  state.modal = "tutorial";
+  showTutorialStep();
+}
+
+function showTutorialStep() {
+  const step = tutorialSteps()[state.tutorialStep];
+  state.tab = step.tab;
+  if (step.tab === "train") {
+    state.train = emptyTrain();
+    state.train.stage = step.stage;
+    if (step.stage === "readiness") {
+      state.train.routine = { name:"tu rutina" };
+      state.train.readiness = { energyLevel:3, recoveryLevel:3, issueType:"none", issueArea:"", issueNote:"" };
+    }
+    if (step.stage === "exercises") {
+      state.train.name = "Ejemplo de registro";
+      state.train.exercises = [{ exercise:"Press banca", muscleGroup:"Pecho", sets:[{ weight:"12,5", reps:"8", rir:"2" }] }];
+      state.train.exerciseCount = 1;
+    }
+  } else if (state.tutorialSnapshot) state.train = state.tutorialSnapshot.train;
+  render();
+}
+
+function positionTutorial(reveal = false) {
+  if (state.modal !== "tutorial") return;
+  const step = tutorialSteps()[state.tutorialStep];
+  const target = [...document.querySelectorAll(step.target)].find((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width && rect.height && getComputedStyle(element).display !== "none";
+  });
+  const spotlight = document.querySelector(".tour-spotlight");
+  const card = document.querySelector(".tour-card");
+  if (!target || !spotlight || !card) return;
+  const rect = target.getBoundingClientRect();
+  if (reveal && (rect.bottom < 96 || rect.top > innerHeight - 110)) {
+    target.scrollIntoView({ behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block:"center" });
+    setTimeout(positionTutorial, 350);
+  }
+  const r = target.getBoundingClientRect();
+  const left = Math.max(8, r.left - 6);
+  const top = Math.max(8, r.top - 6);
+  Object.assign(spotlight.style, { left:`${left}px`, top:`${top}px`, width:`${Math.min(r.width + 12, innerWidth - left - 8)}px`, height:`${Math.min(r.height + 12, innerHeight - top - 8)}px` });
+  document.querySelector(".tour-shade").style.display = "none";
+  const cardHeight = card.offsetHeight;
+  const below = innerHeight - r.bottom;
+  const above = r.top;
+  card.style.top = below >= cardHeight + 24 ? `${r.bottom + 12}px` : above >= cardHeight + 24 ? `${r.top - cardHeight - 12}px` : `${Math.max(12, innerHeight - cardHeight - 12)}px`;
 }
 
 function muscleOptions(selected) {
@@ -781,6 +867,13 @@ function restoreDraft() {
 
 function bindEvents() {
   document.querySelectorAll("[data-action]").forEach((element) => element.addEventListener("click", handleAction));
+  document.querySelectorAll("[data-profile]").forEach((element) => {
+    const update = () => {
+      state.profileDraft[element.dataset.profile] = element.value;
+      if (element.dataset.profile === "rirFamiliarity") render();
+    };
+    element.addEventListener(element.tagName === "SELECT" ? "change" : "input", update);
+  });
   document.querySelector(".calendar-backdrop")?.addEventListener("click", (event) => {
     if (event.target === event.currentTarget) { state.modal = null; render(); }
   });
@@ -835,12 +928,17 @@ function handleAction(event) {
   if (action === "save-workout") saveWorkout();
   if (action === "edit-workout") editWorkout(event.currentTarget.dataset.id);
   if (action === "delete-workout") deleteWorkout(event.currentTarget.dataset.id);
-  if (action === "profile") { state.modal = "profile"; render(); }
-  if (action === "show-tutorial") { state.tutorialStep = 0; state.modal = "tutorial"; render(); }
+  if (action === "profile") { openProfile(); render(); }
+  if (action === "edit-profile") { state.profileEditing = true; state.profileStep = 0; render(); }
+  if (action === "profile-cancel") { state.profileEditing = false; state.profileDraft = profileDraft(); render(); }
+  if (action === "profile-back") { if (state.profileStep) state.profileStep -= 1; else if (state.profile) state.profileEditing = false; render(); }
+  if (action === "profile-experience") { state.profileDraft.hasTrainedBefore = event.currentTarget.dataset.value === "trained"; render(); }
+  if (action === "show-tutorial") startTutorial();
   if (action === "logout") logout();
   if (action === "close-modal") { state.modal = null; render(); }
   if (action === "skip-tutorial") finishTutorial();
-  if (action === "next-tutorial") { if (state.tutorialStep < 6) { state.tutorialStep += 1; render(); } else finishTutorial(); }
+  if (action === "previous-tutorial" && state.tutorialStep) { state.tutorialStep -= 1; showTutorialStep(); }
+  if (action === "next-tutorial") { if (state.tutorialStep < tutorialSteps().length - 1) { state.tutorialStep += 1; showTutorialStep(); } else finishTutorial(); }
 }
 
 function resizeExercises(count) {
@@ -849,25 +947,56 @@ function resizeExercises(count) {
   state.train.exerciseCount = count;
 }
 
+function profileDraft() {
+  const p = state.profile;
+  return { age:p ? String(p.age) : "", weightKg:p ? String(p.weightKg) : "", heightCm:p ? String(p.heightCm) : "",
+    hasTrainedBefore:p?.hasTrainedBefore || false, trainingYears:p ? String(Number((p.trainingMonths / 12).toFixed(2))) : "1",
+    rirFamiliarity:p?.rirFamiliarity || "new", primaryGoal:p?.primaryGoal || "hypertrophy", daysPerWeek:p ? String(p.daysPerWeek) : "3",
+    sessionMinutes:p ? String(p.sessionMinutes) : "60", equipment:p?.equipment || "commercial_gym", sleepHours:p ? String(p.sleepHours) : "7",
+    limitationsNote:p?.limitationsNote || "" };
+}
+
+function openProfile() {
+  state.profileDraft = profileDraft();
+  state.profileStep = 0;
+  state.profileEditing = !state.profile;
+  state.modal = "profile";
+}
+
+function profileNumber(value) {
+  const raw = String(value).trim().replace(",", ".");
+  return raw && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : NaN;
+}
+
+function validateProfileStep() {
+  const p = state.profileDraft;
+  if (state.profileStep === 0 && (!Number.isInteger(profileNumber(p.age)) || profileNumber(p.age) < 13 || profileNumber(p.age) > 90 || !Number.isFinite(profileNumber(p.weightKg)) || profileNumber(p.weightKg) < 25 || profileNumber(p.weightKg) > 350 || !Number.isInteger(profileNumber(p.heightCm)) || profileNumber(p.heightCm) < 100 || profileNumber(p.heightCm) > 250)) return "Revisa tu edad, peso y altura para continuar.";
+  if (state.profileStep === 1 && p.hasTrainedBefore && (!Number.isFinite(profileNumber(p.trainingYears)) || profileNumber(p.trainingYears) < .25 || profileNumber(p.trainingYears) > 60)) return "Indica aproximadamente cuántos años has entrenado.";
+  if (state.profileStep === 2 && (!Number.isInteger(profileNumber(p.daysPerWeek)) || profileNumber(p.daysPerWeek) < 1 || profileNumber(p.daysPerWeek) > 7 || !Number.isInteger(profileNumber(p.sessionMinutes)) || profileNumber(p.sessionMinutes) < 15 || profileNumber(p.sessionMinutes) > 240)) return "Revisa los días disponibles y la duración de la sesión.";
+  if (state.profileStep === 3 && (!Number.isFinite(profileNumber(p.sleepHours)) || profileNumber(p.sleepHours) < 3 || profileNumber(p.sleepHours) > 14)) return "Indica entre 3 y 14 horas de sueño.";
+  return null;
+}
+
 async function saveProfile(event) {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
-  const values = Object.fromEntries(form.entries());
+  const error = validateProfileStep();
+  if (error) return toast(error, "error");
+  if (state.profileStep < 3) { state.profileStep += 1; render(); return; }
+  const values = state.profileDraft;
   const payload = {
-    age:Number(values.age), weightKg:Number(values.weightKg), heightCm:Number(values.heightCm),
-    hasTrainedBefore:Number(values.trainingYears) > 0, trainingMonths:Math.round(Number(values.trainingYears || 0)*12),
-    rirFamiliarity:values.rirFamiliarity, primaryGoal:values.primaryGoal, daysPerWeek:Number(values.daysPerWeek),
-    sessionMinutes:Number(values.sessionMinutes), equipment:values.equipment, sleepHours:Number(values.sleepHours),
+    age:profileNumber(values.age), weightKg:profileNumber(values.weightKg), heightCm:profileNumber(values.heightCm),
+    hasTrainedBefore:values.hasTrainedBefore, trainingMonths:values.hasTrainedBefore ? Math.round(profileNumber(values.trainingYears)*12) : 0,
+    rirFamiliarity:values.rirFamiliarity, primaryGoal:values.primaryGoal, daysPerWeek:profileNumber(values.daysPerWeek),
+    sessionMinutes:profileNumber(values.sessionMinutes), equipment:values.equipment, sleepHours:profileNumber(values.sleepHours),
     hasLimitations:Boolean(values.limitationsNote.trim()), limitationsNote:values.limitationsNote.trim(),
   };
   try {
     const firstProfile = !state.profile;
     const { profile } = await api("/api/training-profile", { method:"PUT", body:JSON.stringify(payload) });
     state.profile = profile;
-    state.modal = firstProfile ? "tutorial" : null;
-    state.tutorialStep = 0;
     toast("Tu punto de partida quedó guardado.");
-    render();
+    if (firstProfile) startTutorial();
+    else { state.profileEditing = false; state.profileDraft = profileDraft(); render(); }
   } catch (error) { toast(error.message,"error"); }
 }
 
@@ -876,6 +1005,11 @@ async function finishTutorial() {
     const { profile } = await api("/api/training-profile", { method:"PATCH", body:JSON.stringify({ action:"complete_navigation_tutorial" }) });
     state.profile = profile;
   } catch {}
+  if (state.tutorialSnapshot) {
+    state.tab = state.tutorialSnapshot.tab;
+    state.train = state.tutorialSnapshot.train;
+    state.tutorialSnapshot = null;
+  }
   state.modal = null;
   state.tutorialStep = 0;
   render();
@@ -908,7 +1042,10 @@ window.addEventListener("error", (event) => showFatalRecovery(event.error || eve
 window.addEventListener("unhandledrejection", (event) => showFatalRecovery(event.reason));
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && ["calendar", "calendar-day"].includes(state.modal)) { state.modal = null; render(); }
+  if (event.key === "Escape" && state.modal === "tutorial") finishTutorial();
 });
+window.addEventListener("resize", () => { if (state.modal === "tutorial") positionTutorial(); });
+window.addEventListener("scroll", () => { if (state.modal === "tutorial") requestAnimationFrame(positionTutorial); }, true);
 
 window.addEventListener("focus", async () => {
   const registration = await navigator.serviceWorker?.getRegistration();
