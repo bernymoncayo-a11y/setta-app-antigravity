@@ -1,0 +1,51 @@
+# Traspaso de SETTA a Claude Code
+
+Actualizado: 1 de octubre de 2026. Este documento resume decisiones y trabajo del proyecto, no exporta conversaciones privadas de ChatGPT.
+
+## Dónde está el proyecto
+
+| Elemento | Ubicación |
+| --- | --- |
+| Código editable | Repositorio privado `bernymoncayo-a11y/setta-app`, rama `source-migration` |
+| Aplicación publicada | `https://setta-app.setta-bernymoncayo.workers.dev/` |
+| Demo/respaldo anterior | ChatGPT Sites; copia de activos en `recovery/sites-production/` |
+| Despliegue | Push a `source-migration` → GitHub Actions → Cloudflare Workers + D1 |
+
+El checkout local usado en ChatGPT se llama `main`, pero sus últimos cambios se publicaron como commits equivalentes en `source-migration`. Al clonar desde GitHub usa explícitamente esa rama. No supongas que el `main` remoto tiene la interfaz reciente.
+
+## Objetivo de producto
+
+SETTA es una PWA móvil de registro de entrenamiento y progreso para varias cuentas individuales. Bernardo quiere una experiencia tipo app nativa en iPhone: navegación clara, animaciones suaves, detalles bien alineados, sin zoom involuntario ni pantallas saturadas. La identidad visual es SETTA by VENTOR, con fondo oscuro y acentos naranja/rojo. Las recomendaciones usan los datos y entrenamientos de cada persona, sin cruzar cuentas.
+
+## Flujos implementados
+
+- Cuenta por correo/contraseña, sesión con cookie `HttpOnly` y datos en Cloudflare D1.
+- Punto de partida en cuatro bloques: datos físicos; experiencia y familiaridad con RIR; plan y disponibilidad; recuperación y limitaciones. Se puede revisar y editar desde el avatar.
+- Panel con racha/frecuencia semanal, control de esfuerzo, SETTA Coach y calendario. El calendario abre un mes y después una agenda por días y horas; una sesión lleva a su progreso.
+- Entrenar: sesión nueva o rutina guardada; al repetir, preguntar energía, recuperación y molestias; luego registrar ejercicios uno por uno. Permitir añadir series y ejercicios, pesos con coma o punto, RIR y notas. Mostrar Guardar entrenamiento al completar la sesión. Guardar un borrador recuperable; editar o eliminar una sesión desde el historial.
+- Progreso: comparación del RIR por rutina (por ejemplo Chest/Back/Leg Day), sesiones de la rutina y detalle por ejercicio. No mezclar rutinas diferentes al comparar.
+- Tutorial de 12 pasos si hay rutinas guardadas (10 si no): Panel, calendario, Coach, Entrenar, reutilización/preparación, registro y RIR, añadir ejercicio, Progreso, Historial, Perfil. Opción Saltar y acceso posterior desde perfil. La escena de muestra nunca se guarda y restaura el borrador previo.
+
+## Última corrección del tutorial
+
+El iPhone mostró el paso «Qué es el RIR» con un resaltado desfasado sobre el encabezado y un avance trabado. Se corrigió en el checkpoint de aplicación `fbbdc1f29b69f644232eba5f511333ec441cd1dc`: pasos de la misma vista actualizan solo la tarjeta, el foco apunta al control preciso, el scroll se posiciona sin esperar una animación de 350 ms, la capa oscura evita un `box-shadow` gigante y se suspenden animaciones de entrada repetidas. El service worker usa red primero para JS/CSS y conserva respaldo offline. Se recorrieron los 12 pasos en navegador de escritorio y se probó la geometría RIR con viewport móvil simulado; no se ha validado físicamente en Safari/PWA de iPhone.
+
+## Decisiones y pendientes
+
+- La versión de Sites permanece como demo/respaldo. Hay código para preparar y reclamar una transferencia vinculada a la cuenta autenticada, pero verifica por usuario qué perfiles, sesiones y series llegaron antes de declarar la migración completa. Evita duplicados y compara conteos. No vuelques datos personales en el repositorio.
+- Las solicitudes anteriores incluyeron 1RM y comparaciones por ejercicio, separación por grupo muscular, clasificación correcta de ejercicios como elevaciones laterales, racha basada en frecuencia semanal y recomendaciones según molestias. Verifica en código y producto qué partes están implementadas antes de prometerlas.
+- La prueba de mayor valor ahora es recorrer el tutorial y el perfil en un iPhone instalado como PWA: avanzar y retroceder rápidamente, ver el control que explica cada tarjeta, probar pantallas cortas y largas, y confirmar que la sesión en curso no cambia al salir.
+- Revisar accesibilidad, rendimiento y seguridad multiusuario antes de nuevos cambios de producción. `docs/SECURITY.md` recoge controles y trabajos pendientes.
+
+## Desarrollo y despliegue
+
+```bash
+npm install
+npm run check
+node --check public/app.js
+node --check public/service-worker.js
+```
+
+`wrangler.jsonc` contiene un `database_id` de marcador. El workflow de despliegue ejecuta `scripts/configure-cloudflare.mjs` con secretos de GitHub antes de migraciones y deploy; no guardes el ID ni secretos de producción en los documentos de traspaso. Para desarrollo local configura una D1 local siguiendo el README y revisa las migraciones antes de ejecutarlas. La app publicada usa un Worker, no Cloudflare Pages.
+
+Si Bernardo quiere pasar también el texto completo de este chat a Claude, debe exportarlo desde ChatGPT y compartir solo las conversaciones pertinentes en privado. El ZIP de la cuenta puede contener otros chats y datos sensibles; no lo subas al repositorio. Claude Code no adquiere automáticamente el historial, los archivos de Library, las sesiones de conectores ni los secretos de este entorno.

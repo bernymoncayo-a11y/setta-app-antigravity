@@ -2,18 +2,13 @@
 
 Aplicación de seguimiento, progreso y coaching de entrenamiento de Bernardo Lupera.
 
-Este repositorio es la base de la migración desde ChatGPT Sites hacia una producción independiente en Cloudflare Workers + D1. La versión de Sites permanece activa como demo y respaldo.
+La aplicación se publica desde la rama `source-migration` en Cloudflare Workers + D1: https://setta-app.setta-bernymoncayo.workers.dev/. La versión de ChatGPT Sites permanece como demo y respaldo. La rama predeterminada `main` puede estar atrasada.
 
 ## Estado
 
-- Snapshot verificable del frontend desplegado: incluido.
-- API independiente compatible: incluida.
-- Esquema D1: incluido.
-- Autenticación inicial: incluida.
-- Frontend PWA independiente y editable: incluido.
-- Recuperación segura de borradores y actualizaciones instaladas: incluida.
-- Exportación de datos desde Sites: pendiente del restablecimiento del conector.
-- Fuente editable completa del frontend: pendiente de recuperar desde Sites.
+- Frontend PWA editable, API, esquema D1, cuentas, perfiles, entrenamientos, calendario, progreso y tutorial: incluidos.
+- Transferencia de datos desde Sites: flujo de preparación/reclamación incluido; verificar los datos de cada persona antes de considerar terminada la migración.
+- Recuperación de borradores y actualización de recursos instalados: incluidas.
 
 ## Desarrollo
 
@@ -23,10 +18,10 @@ npm run db:migrate:local
 npm run dev
 ```
 
-Antes de desplegar, crea una base D1 propia y reemplaza `database_id` en `wrangler.jsonc`.
+`wrangler.jsonc` conserva un ID de marcador. El workflow de GitHub configura la base D1 de producción usando secretos antes del despliegue; para desarrollo local usa una configuración propia. No publiques credenciales ni exportaciones de usuarios.
 
-Consulta [docs/MIGRATION.md](docs/MIGRATION.md) para el plan completo.
+Consulta [CLAUDE.md](CLAUDE.md) y [docs/CLAUDE_HANDOFF.md](docs/CLAUDE_HANDOFF.md) para continuar en Claude Code, y [docs/MIGRATION.md](docs/MIGRATION.md) para la transferencia de cuentas desde Sites.
 
 ## Principios de seguridad
 
-El Worker aplica separación por `user_id`, sesiones `HttpOnly`, hash de contraseña PBKDF2, tokens de sesión almacenados como hash, política CSP y guardado idempotente. Consulta [docs/SECURITY.md](docs/SECURITY.md) antes del primer despliegue público.
+El Worker aplica separación por `user_id`, sesiones `HttpOnly`, hash de contraseña scrypt (con verificación de hashes PBKDF2 heredados), tokens de sesión almacenados como hash, política CSP y guardado idempotente. Consulta [docs/SECURITY.md](docs/SECURITY.md) antes de cambios de autenticación o datos.

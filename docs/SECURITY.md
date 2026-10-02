@@ -3,7 +3,7 @@
 ## Controles implementados
 
 - Todas las consultas de perfiles y entrenamientos se filtran por `user_id`.
-- Las contraseñas se derivan con PBKDF2-SHA-256, salt aleatorio y 210.000 iteraciones.
+- Las contraseñas nuevas se derivan con scrypt y salt aleatorio; se verifican también hashes PBKDF2-SHA-256 heredados de 210.000 iteraciones.
 - Los tokens de sesión tienen 256 bits aleatorios y se almacenan únicamente como SHA-256.
 - La cookie de sesión usa `HttpOnly`, `Secure`, `SameSite=Lax` y caducidad de 30 días.
 - Los entrenamientos usan `saveToken` por usuario para que un reintento no cree duplicados.
@@ -13,7 +13,7 @@
 - Los activos se sirven con CSP, `frame-ancestors 'none'`, `nosniff` y permisos de cámara, micrófono y ubicación desactivados.
 - El service worker nunca almacena en caché las respuestas de `/api/`.
 
-## Antes del lanzamiento
+## Trabajo pendiente de seguridad
 
 1. Añadir límite de intentos para registro e inicio de sesión.
 2. Activar verificación de correo y recuperación de contraseña.
@@ -26,4 +26,3 @@
 ## Datos sensibles
 
 Las notas de molestias deben ser breves y no contener diagnósticos médicos. SETTA ofrece orientación de entrenamiento y no reemplaza una evaluación profesional.
-

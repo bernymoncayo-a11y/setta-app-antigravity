@@ -2,37 +2,35 @@
 
 ## Objetivo
 
-Separar SETTA de ChatGPT Sites sin interrumpir la versión actual. Sites permanece como demo y respaldo; la nueva producción utilizará Cloudflare Workers, D1 propio y el repositorio privado `bernymoncayo-a11y/setta-app`.
+Separar SETTA de ChatGPT Sites sin interrumpir la demo. Sites permanece como respaldo; la producción ya utiliza Cloudflare Workers, D1 propio y la rama `source-migration` del repositorio privado `bernymoncayo-a11y/setta-app`.
 
-## Estado del checkpoint
+## Estado del checkpoint (1 de octubre de 2026)
 
 - Repositorio privado creado.
-- Frontend de producción recuperado desde el despliegue de Sites.
+- Frontend PWA editable implementado y publicado desde `public/`. La captura de la demo anterior está en `recovery/sites-production/`.
 - Contrato de `/api/workouts` y `/api/training-profile` documentado.
 - Esquema D1 independiente creado.
 - Worker compatible con los endpoints actuales creado.
-- Autenticación inicial por correo y contraseña implementada con PBKDF2 y cookies `HttpOnly`.
-- PWA independiente creada con Panel, Entrenar, Progreso, Historial, Perfil y tutorial.
+- Autenticación por correo y contraseña implementada con scrypt para nuevos hashes, compatibilidad con PBKDF2 heredado y cookies `HttpOnly`.
+- PWA independiente publicada con Panel, Entrenar, Progreso, Historial, Perfil y tutorial.
 - Borradores de 48 horas y recuperación de versiones instaladas implementados.
 - Identidad interna separada del proveedor de acceso mediante `auth_identities`.
 - Tabla de enlace preparada para asociar usuarios de Sites con usuarios de producción.
+- Flujo autenticado para preparar y reclamar una transferencia desde Sites implementado. Los datos de cada usuario deben comprobarse antes de declarar completada su migración.
 
 ## Lo que no debe hacerse
 
 - No apagar ni modificar el despliegue de Sites durante la migración.
 - No migrar entrenamientos sin verificar previamente conteos de sesiones y series por usuario.
 - No reutilizar el identificador de ChatGPT como ID primario de producción.
-- No desplegar `wrangler.jsonc` hasta reemplazar `database_id` y crear `SESSION_SECRET`.
+- No guardar credenciales ni datos de usuarios en Git. El workflow configura D1 con secretos de GitHub en tiempo de despliegue; no ejecutar importaciones sobre producción para probar la interfaz.
 
 ## Siguientes etapas
 
-1. Crear el proyecto y la base D1 en la cuenta propia de Cloudflare.
-2. Recuperar/exportar la fuente editable original cuando Sites vuelva a responder.
-3. Integrar esa interfaz sobre la API independiente incluida aquí.
-4. Exportar usuarios, perfiles, sesiones y series desde Sites.
-5. Ejecutar una importación de prueba y comparar conteos y hashes.
-6. Probar instalación PWA en iPhone desde el nuevo dominio.
-7. Mantener Sites como ambiente demo para cambios antes de producción.
+1. Verificar por cuenta la transferencia desde Sites y comparar perfil, sesiones y series.
+2. Probar el flujo completo en Safari y en la PWA instalada en iPhone, especialmente tutorial, borrador y caché.
+3. Realizar una prueba de separación multiusuario y revisión de seguridad antes de ampliar el acceso.
+4. Mantener Sites como demo y respaldo durante la transición.
 
 ## Estrategia de identidad
 
