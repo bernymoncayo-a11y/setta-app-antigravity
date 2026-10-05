@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v12-fresh-app-assets";
+const CACHE_VERSION = "setta-shell-v13-fluid-ui";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {
