@@ -30,6 +30,14 @@ SETTA es una PWA móvil de registro de entrenamiento y progreso para varias cuen
 
 El iPhone mostró el paso «Qué es el RIR» con un resaltado desfasado sobre el encabezado y un avance trabado. Se corrigió en el checkpoint de aplicación `fbbdc1f29b69f644232eba5f511333ec441cd1dc`: pasos de la misma vista actualizan solo la tarjeta, el foco apunta al control preciso, el scroll se posiciona sin esperar una animación de 350 ms, la capa oscura evita un `box-shadow` gigante y se suspenden animaciones de entrada repetidas. El service worker usa red primero para JS/CSS y conserva respaldo offline. Se recorrieron los 12 pasos en navegador de escritorio y se probó la geometría RIR con viewport móvil simulado; no se ha validado físicamente en Safari/PWA de iPhone.
 
+## Rediseño de la interfaz (4 de octubre de 2026)
+
+La app reemplazaba todo su HTML en cada toque, así que la barra inferior y la pantalla completa se volvían a animar con cualquier acción. Ahora `render()` parchea el DOM (`patch()` en `public/app.js`): la barra y la cabecera persisten, el indicador de pestaña se desliza, las vistas entran desde el lado hacia el que se navega y los diálogos son hojas inferiores con animación de entrada y de salida. `public/styles.css` se reescribió sobre tokens de diseño (color, tipografía, espaciado, radios, movimiento) y los glifos Unicode pasaron a iconos SVG. Se quitaron los efectos caros en un teléfono: manchas desenfocadas animadas de fondo, `filter: blur` en las entradas y desenfoque tras los diálogos.
+
+Cambios de comportamiento: «Guardar entrenamiento» aparece en cuanto se completa la última serie, sin esperar a otra acción; eliminar una sesión pide confirmación en una hoja propia en lugar del `confirm()` del navegador; al cambiar de pestaña la vista vuelve arriba; y al cerrar sesión el acceso vuelve a «Entrar».
+
+Los tokens están reflejados en el archivo de Figma «SETTA · Sistema de diseño». Verificado en Chromium con viewport de 390×844 (flujos completos, 12 pasos del tutorial, service worker y modo sin red); falta Safari y la PWA instalada en iPhone.
+
 ## Decisiones y pendientes
 
 - La versión de Sites permanece como demo/respaldo. Hay código para preparar y reclamar una transferencia vinculada a la cuenta autenticada, pero verifica por usuario qué perfiles, sesiones y series llegaron antes de declarar la migración completa. Evita duplicados y compara conteos. No vuelques datos personales en el repositorio.

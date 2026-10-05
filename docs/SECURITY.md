@@ -10,7 +10,7 @@
 - El esquema valida edad, peso, altura, frecuencia, duración, RIR, repeticiones y pesos.
 - Las rutas de edición y eliminación comprueban propiedad antes de cambiar datos.
 - El frontend escapa todo texto procedente de usuarios antes de insertarlo en HTML.
-- El Worker se ejecuta antes que los archivos estáticos (`assets.run_worker_first`), así que todos se sirven con CSP, `frame-ancestors 'none'`, `nosniff` y permisos de cámara, micrófono y ubicación desactivados. La CSP permite atributos `style` en línea porque las plantillas de `app.js` los usan; los bloques `<style>` y los scripts en línea siguen bloqueados.
+- El Worker se ejecuta antes que los archivos estáticos (`assets.run_worker_first`), así que todos se sirven con CSP, `frame-ancestors 'none'`, `nosniff` y permisos de cámara, micrófono y ubicación desactivados. La CSP todavía permite atributos `style` en línea, aunque las plantillas de `app.js` ya no los usan; los bloques `<style>` y los scripts en línea siguen bloqueados.
 - El service worker nunca almacena en caché las respuestas de `/api/`.
 
 ## Trabajo pendiente de seguridad
@@ -22,7 +22,7 @@
 5. Confirmar que los backups de D1 estén habilitados.
 6. Revisar dependencias y ejecutar análisis de seguridad antes de cada despliegue.
 7. Añadir Google OAuth únicamente después de validar el acceso por correo.
-8. Quitar los atributos `style` en línea de `public/app.js` para retirar `'unsafe-inline'` de la CSP.
+8. Retirar `'unsafe-inline'` de la CSP en `src/worker.js`: `public/app.js` ya aplica los estilos dinámicos con `setProperty()`, así que solo falta el cambio en el Worker y probarlo en un iPhone.
 
 ## Datos sensibles
 

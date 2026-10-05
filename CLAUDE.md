@@ -38,6 +38,8 @@ No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` co
 - API: el JSON va en camelCase y la base en snake_case; la conversión está en `serialize*`. Toda consulta filtra por `user_id`, y para editar o borrar se usa `WHERE id = ? AND user_id = ?`.
 - Idempotencia: `POST /api/workouts` usa `saveToken`, con `UNIQUE(user_id, save_token)`. La transferencia desde Sites usa `sites-transfer-<sourceId>`.
 - HTML: todo texto del usuario pasa por `escapeHtml()` antes de entrar en las plantillas de `app.js`.
+- Render: `render()` genera HTML y `patch()` actualiza el DOM que ya existe; no reemplaces `app.innerHTML`, porque reinicia animaciones, foco y scroll. `data-key` da identidad a un nodo (si la clave cambia se recrea y repite su animación de entrada), `data-style` aplica estilos dinámicos con `setProperty()` (las plantillas no llevan atributos `style`) y `data-exit` anima la salida. Los eventos se delegan una sola vez en `installEvents()`.
+- Diseño: colores, tipografía, espaciado, radios y movimiento salen de los tokens de `:root` en `styles.css`, reflejados como variables en el archivo de Figma «SETTA · Sistema de diseño». Texto de interfaz de 11 px como mínimo, iconos con `icon()` y animaciones de entrada solo con `transform` y `opacity`.
 - Contraseñas: los hashes nuevos son `scrypt-v1$…` (con `node:crypto`). Se siguen verificando los PBKDF2 heredados; no rompas esa compatibilidad.
 - Migración Sites: `/api/migrations/sites/prepare` solo acepta el origen de la demo y un JWT ES256 firmado. `/claim` requiere sesión. No cambies `SITES_MIGRATION_PUBLIC_JWK` sin coordinarlo con la demo.
 - `wrangler.jsonc`: el `database_id` de marcador se queda así; CI lo reemplaza al desplegar. No le pongas comentarios: `scripts/configure-cloudflare.mjs` lo lee con `JSON.parse`.
@@ -48,7 +50,8 @@ No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` co
 
 ## Pendientes técnicos
 
-- La CSP permite atributos `style` en línea (`style-src-attr 'unsafe-inline'`) porque las plantillas de `public/app.js` tienen 25. Para retirarlo hay que pasarlos a clases de `styles.css` o aplicarlos con `element.style` después de renderizar. Detectado el 4 oct 2026 al activar las cabeceras en los archivos estáticos.
+- La CSP todavía permite atributos `style` en línea (`style-src-attr 'unsafe-inline'`), aunque las plantillas de `public/app.js` ya no los usan desde el rediseño del 4 oct 2026. Falta retirar `'unsafe-inline'` en `secureAssetResponse()` y comprobarlo en un iPhone.
+- El rediseño (motor de render, hojas inferiores, tokens) se verificó en Chromium con viewport de teléfono, no en Safari ni en la PWA instalada.
 
 ## Documentación
 
@@ -56,3 +59,4 @@ No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` co
 - `docs/MIGRATION.md`: vínculo de cuentas y migración desde Sites.
 - `docs/SECURITY.md`: controles y riesgos abiertos.
 - `docs/SITES_API_CONTRACT.md`: contrato histórico de la demo.
+- Figma «SETTA · Sistema de diseño» (`https://www.figma.com/design/X1wr5oQxnUZGDofmsQi5OF`): colección de variables `SETTA` y estilos de texto `SETTA/*` que reflejan los tokens de `styles.css`; cada variable lleva su nombre CSS. Los estilos usan Inter porque SF Pro no está disponible al escribir desde el conector. Si cambias un token en el código, cámbialo también allí.
