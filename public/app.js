@@ -1,11 +1,35 @@
 const app = document.querySelector("#app");
 const toastNode = document.querySelector("#toast");
 const tabs = [
-  ["dashboard", "Panel", "⌂"],
-  ["train", "Entrenar", "◆"],
-  ["progress", "Progreso", "↗"],
-  ["history", "Historial", "≡"],
+  ["dashboard", "Panel", "home"],
+  ["train", "Entrenar", "dumbbell"],
+  ["progress", "Progreso", "trend"],
+  ["history", "Historial", "list"],
 ];
+
+const iconPaths = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-6h4v6h3.5a1 1 0 0 0 1-1V9.5"/>',
+  dumbbell: '<rect x="2.5" y="9" width="3" height="6" rx="1"/><rect x="5.5" y="6.5" width="3" height="11" rx="1"/><rect x="15.5" y="6.5" width="3" height="11" rx="1"/><rect x="18.5" y="9" width="3" height="6" rx="1"/><path d="M8.5 12h7"/>',
+  trend: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  list: '<path d="M8.5 6H21M8.5 12H21M8.5 18H21M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  "chevron-left": '<path d="m15 5-7 7 7 7"/>',
+  "chevron-right": '<path d="m9 5 7 7-7 7"/>',
+  "arrow-left": '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  "arrow-up-right": '<path d="M7 17 17 7M8 7h9v9"/>',
+  pencil: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17l-1 3Z"/><path d="m14 7 3 3"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+  flame: '<path d="M12 3c1 3.5 5 5.2 5 10a5 5 0 0 1-10 0c0-1.7.7-3 1.6-4 .3 1.6 1.2 2.4 2 2.6C10 9.5 10.5 6 12 3Z"/>',
+  target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".9" fill="currentColor"/>',
+  sparkles: '<path d="m12 4 1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6L12 4Z"/><path d="m18.5 15.5.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z"/>',
+};
+
+function icon(name) {
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${iconPaths[name]}</svg>`;
+}
 
 const state = {
   loading: true,
@@ -17,6 +41,8 @@ const state = {
   progressSessionId: null,
   calendarMonth: today().slice(0, 7),
   calendarSelectedDate: today(),
+  calendarDirection: "none",
+  pendingDeleteId: null,
   migrationToken: new URLSearchParams(location.search).get("sites_migration"),
   authMode: "login",
   modal: null,
@@ -123,8 +149,147 @@ function toast(message, type = "success") {
   toast.timer = setTimeout(() => { toastNode.className = "toast"; }, 3200);
 }
 
+// Rendering patches the live DOM instead of replacing it, so focus, scroll
+// position, CSS transitions and running animations survive every render.
+// - data-key: identity. A node whose key changes is replaced, which replays its
+//   entry animation; an unkeyed node is reused in place.
+// - data-style: inline styles applied through the CSSOM, never as a style
+//   attribute. A style attribute belongs to whichever script set it.
+// - data-exit: the node plays an exit animation before it is removed.
+const EXIT_MS = 240;
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+function patch(root, html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
+  const indentation = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node.parentNode.nodeName !== "TEXTAREA" && /^\s*\n\s*$/.test(node.nodeValue)) indentation.push(node);
+  }
+  indentation.forEach((node) => node.remove());
+  morphChildren(root, template.content);
+}
+
+function keyOf(node) {
+  return node.nodeType === 1 ? node.getAttribute("data-key") : null;
+}
+
+function isLeaving(node) {
+  return node.nodeType === 1 && node.classList.contains("is-leaving");
+}
+
+function reusable(current, next) {
+  return current.nodeType === next.nodeType && current.nodeName === next.nodeName && !keyOf(current);
+}
+
+function morphChildren(from, to) {
+  const keyed = new Map();
+  for (const child of from.children) {
+    const key = keyOf(child);
+    if (key && !isLeaving(child)) keyed.set(key, child);
+  }
+  let cursor = from.firstChild;
+  for (const next of [...to.childNodes]) {
+    while (cursor && isLeaving(cursor)) cursor = cursor.nextSibling;
+    const key = keyOf(next);
+    let match = null;
+    if (key) match = keyed.get(key) || null;
+    else if (cursor && reusable(cursor, next)) match = cursor;
+    else if (next.nodeType === 1) {
+      for (let node = cursor?.nextSibling; node && !match; node = node.nextSibling) {
+        if (!isLeaving(node) && reusable(node, next)) match = node;
+      }
+    }
+    if (!match) {
+      from.insertBefore(next, cursor);
+      applyDataStyles(next);
+      continue;
+    }
+    if (key) keyed.delete(key);
+    if (match === cursor) cursor = cursor.nextSibling;
+    else from.insertBefore(match, cursor);
+    morphNode(match, next);
+  }
+  while (cursor) {
+    const stale = cursor;
+    cursor = cursor.nextSibling;
+    if (!isLeaving(stale)) discard(stale);
+  }
+}
+
+function morphNode(from, to) {
+  if (from.nodeType !== 1) {
+    if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
+    return;
+  }
+  const previousStyle = from.getAttribute("data-style");
+  const nextStyle = to.getAttribute("data-style");
+  for (const { name, value } of [...to.attributes]) {
+    if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+  }
+  for (const { name } of [...from.attributes]) {
+    if (name !== "style" && !to.hasAttribute(name)) from.removeAttribute(name);
+  }
+  if (nextStyle !== previousStyle) setInlineStyle(from, nextStyle);
+
+  if (from.nodeName === "TEXTAREA") {
+    if (from.value !== to.value) from.value = to.value;
+    return;
+  }
+  // Only inputs that render a value are controlled by state.
+  if (from.nodeName === "INPUT" && to.hasAttribute("value") && from.value !== to.getAttribute("value")) {
+    from.value = to.getAttribute("value");
+  }
+  morphChildren(from, to);
+  if (from.nodeName === "SELECT") {
+    const selected = to.querySelector("option[selected]") || to.options[0];
+    if (selected && from.value !== selected.value) from.value = selected.value;
+  }
+}
+
+function applyDataStyles(node) {
+  if (node.nodeType !== 1) return;
+  if (node.hasAttribute("data-style")) setInlineStyle(node, node.getAttribute("data-style"));
+  node.querySelectorAll("[data-style]").forEach((element) => setInlineStyle(element, element.getAttribute("data-style")));
+}
+
+// setProperty() is allowed by a Content-Security-Policy without 'unsafe-inline'.
+function setInlineStyle(element, css) {
+  element.removeAttribute("style");
+  for (const declaration of (css || "").split(";")) {
+    const colon = declaration.indexOf(":");
+    if (colon > 0) element.style.setProperty(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim());
+  }
+}
+
+function discard(node) {
+  const exit = node.nodeType === 1 && !reduceMotion.matches ? node.getAttribute("data-exit") : null;
+  if (exit === null) {
+    node.remove();
+    return;
+  }
+  node.classList.add("is-leaving");
+  node.inert = true;
+  if (exit !== "collapse") {
+    setTimeout(() => node.remove(), EXIT_MS);
+    return;
+  }
+  const gap = parseFloat(getComputedStyle(node.parentNode).rowGap) || 0;
+  const collapse = node.animate(
+    [
+      { height: `${node.offsetHeight}px`, opacity: 1 },
+      { height: "0px", paddingBlock: "0px", borderBlockWidth: "0px", marginBottom: `${-gap}px`, opacity: 0 },
+    ],
+    { duration: EXIT_MS, easing: "cubic-bezier(.22, 1, .36, 1)" },
+  );
+  collapse.onfinish = collapse.oncancel = () => node.remove();
+}
+
 async function boot() {
   const splashStartedAt = performance.now();
+  installEvents();
   render();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/service-worker.js").catch(() => {});
@@ -156,9 +321,25 @@ async function loadData() {
   else if (!state.profile.navigationTutorialCompletedAt) startTutorial();
 }
 
+// Where the current view sits in the app's flow, so a new view can enter from
+// the side it is navigated to.
+const navigation = { key: null, rank: 0, direction: "none", exercise: 0, profileStep: 0, agendaOpen: false };
+
+function viewKey() {
+  return state.tab === "train" ? `train:${state.train.stage}` : state.tab;
+}
+
+function viewRank() {
+  const tabIndex = Math.max(0, tabs.findIndex(([value]) => value === state.tab));
+  const stage = state.tab === "train" ? { choose: 0, readiness: 1, details: 1, exercises: 2 }[state.train.stage] || 0 : 0;
+  return tabIndex * 10 + stage;
+}
+
 function render() {
+  document.documentElement.classList.toggle("has-sheet", Boolean(state.user && state.modal && state.modal !== "tutorial"));
+  app.classList.toggle("tour-active", Boolean(state.user) && state.modal === "tutorial");
   if (state.loading) {
-    app.innerHTML = `<div class="loading-screen startup-splash">${splashBrand()}<span class="splash-loader" aria-label="Cargando"></span></div>`;
+    patch(app, `<div class="loading-screen startup-splash" data-key="splash" data-exit>${splashBrand()}<span class="splash-loader" aria-label="Cargando"></span></div>`);
     return;
   }
   if (!state.user) {
@@ -168,67 +349,73 @@ function render() {
 
   const initials = state.user.displayName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   const activeIndex = Math.max(0, tabs.findIndex(([value]) => value === state.tab));
-  app.classList.toggle("tour-active", state.modal === "tutorial");
-  app.innerHTML = `
-    <header class="app-header">
+  const key = viewKey();
+  const viewChanged = key !== navigation.key;
+  if (viewChanged) {
+    const rank = viewRank();
+    navigation.direction = navigation.key === null ? "none" : rank >= navigation.rank ? "forward" : "back";
+    navigation.key = key;
+    navigation.rank = rank;
+  }
+  patch(app, `
+    <header class="app-header" data-key="header">
       <div class="header-inner">
         <button class="brand" data-action="tab" data-tab="dashboard" aria-label="Ir al panel">
           ${brandMark()}
         </button>
         <div class="header-actions">
-          <button class="btn" data-action="new-workout">＋ Registrar sesión</button>
+          <button class="btn" data-action="new-workout">${icon("plus")}Registrar sesión</button>
           <button class="avatar" data-action="profile" aria-label="Abrir perfil">${escapeHtml(initials)}</button>
         </div>
       </div>
     </header>
-    <main class="layout">
-      <nav class="desktop-nav" style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons()}</nav>
-      <section id="view" class="view-shell" data-view="${state.tab}">${renderView()}</section>
+    <main class="layout" data-key="layout">
+      <nav class="desktop-nav" data-style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons()}</nav>
+      <section id="view" class="view-shell" data-key="view:${key}" data-view="${state.tab}" data-dir="${navigation.direction}">${renderView()}</section>
     </main>
-    <nav class="mobile-nav" style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
+    <nav class="mobile-nav" data-key="nav" data-style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
     ${renderModal()}
-  `;
-  bindEvents();
-  if (state.modal === "calendar-day") requestAnimationFrame(positionAgenda);
-  if (state.modal === "tutorial") requestAnimationFrame(() => positionTutorial(true));
+  `);
+  const tutorial = state.modal === "tutorial";
+  if (viewChanged && !tutorial) window.scrollTo(0, 0);
+  const agendaWasOpen = navigation.agendaOpen;
+  navigation.agendaOpen = state.modal === "calendar-day";
+  if (navigation.agendaOpen) requestAnimationFrame(() => positionAgenda(agendaWasOpen));
+  if (tutorial) requestAnimationFrame(() => positionTutorial(true));
 }
 
 function renderAuth() {
   const register = state.authMode === "register";
-  app.innerHTML = `
-    <main class="auth-shell">
+  navigation.key = null;
+  patch(app, `
+    <main class="auth-shell" data-key="auth" data-exit>
       <section class="auth-card">
         ${brandLockup()}
         <p class="eyebrow">SETTA</p>
         <h1>Tu progreso es solo tuyo.</h1>
         <p class="muted">Entra para registrar sesiones, reutilizar rutinas y recibir recomendaciones basadas en tus datos reales.</p>
         ${state.migrationToken ? '<div class="notice migration-ready"><strong>Tus datos de la demo están listos.</strong><br>Entra o crea tu cuenta y SETTA los vinculará automáticamente.</div>' : ""}
-        <div class="auth-tabs" style="--auth-index:${register ? 1 : 0}">
+        <div class="auth-tabs" data-style="--auth-index:${register ? 1 : 0}">
           <span class="auth-liquid" aria-hidden="true"></span>
-          <button class="${register ? "" : "active"}" data-auth-mode="login">Entrar</button>
-          <button class="${register ? "active" : ""}" data-auth-mode="register">Crear cuenta</button>
+          <button type="button" class="${register ? "" : "active"}" data-auth-mode="login">Entrar</button>
+          <button type="button" class="${register ? "active" : ""}" data-auth-mode="register">Crear cuenta</button>
         </div>
         <form id="auth-form" class="form-grid">
-          ${register ? '<label class="field">Nombre<input name="displayName" autocomplete="name" required /></label>' : ""}
-          <label class="field">Correo<input name="email" type="email" autocomplete="email" required /></label>
-          <label class="field">Contraseña<input name="password" type="password" autocomplete="current-password" minlength="10" required /><small>Mínimo 10 caracteres.</small></label>
+          ${register ? '<label class="field" data-key="auth-name">Nombre<input name="displayName" autocomplete="name" required /></label>' : ""}
+          <label class="field" data-key="auth-email">Correo<input name="email" type="email" autocomplete="email" required /></label>
+          <label class="field" data-key="auth-password">Contraseña<input name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" minlength="10" required /><small>Mínimo 10 caracteres.</small></label>
           <button class="btn full" type="submit">${register ? "Crear mi cuenta" : "Continuar"}</button>
         </form>
       </section>
     </main>
-  `;
-  document.querySelectorAll("[data-auth-mode]").forEach((button) => button.addEventListener("click", () => {
-    state.authMode = button.dataset.authMode;
-    renderAuth();
-  }));
-  document.querySelector("#auth-form").addEventListener("submit", handleAuth);
+  `);
 }
 
 async function handleAuth(event) {
   event.preventDefault();
-  const form = new FormData(event.currentTarget);
+  const form = new FormData(event.target);
   const body = Object.fromEntries(form.entries());
-  const button = event.currentTarget.querySelector("button[type=submit]");
+  const button = event.target.querySelector("button[type=submit]");
   button.disabled = true;
   try {
     const path = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
@@ -266,15 +453,15 @@ async function claimSitesMigrationSafely() {
 }
 
 function navButtons(mobile = false) {
-  return tabs.map(([value, label, icon], index) => `
+  return tabs.map(([value, label, glyph], index) => `
     <button class="${state.tab === value ? "active" : ""}" data-action="tab" data-tab="${value}" data-index="${index}" aria-current="${state.tab === value ? "page" : "false"}">
-      ${mobile ? `<span>${icon}</span>` : ""}${label}
+      ${mobile ? `<span>${icon(glyph)}</span>` : ""}${label}
     </button>
   `).join("");
 }
 
 function renderView() {
-  if (state.tab === "train") return `${state.modal === "tutorial" && ["readiness", "exercises"].includes(state.train.stage) ? '<div class="notice" style="margin-bottom:14px">Vista de ejemplo del tutorial · nada de lo que ves aquí se guardará.</div>' : ""}${renderTrain()}`;
+  if (state.tab === "train") return `${state.modal === "tutorial" && ["readiness", "exercises"].includes(state.train.stage) ? '<div class="notice">Vista de ejemplo del tutorial · nada de lo que ves aquí se guardará.</div>' : ""}${renderTrain()}`;
   if (state.tab === "progress") return renderProgress();
   if (state.tab === "history") return renderHistory();
   return renderDashboard();
@@ -291,22 +478,22 @@ function renderDashboard() {
   return `
     <div class="page-head">
       <div><p class="section-label">TU SEMANA</p><h1 class="page-title">Hola, ${firstName}.</h1><p class="muted">Cada serie cuenta. Aquí está tu progreso real.</p></div>
-      <button class="btn secondary" data-action="new-workout">＋ Nuevo entrenamiento</button>
+      <button class="btn secondary" data-action="new-workout">${icon("plus")}Nuevo entrenamiento</button>
     </div>
     <div class="grid two">
       <article class="card orange">
-        <div class="metric"><span class="metric-icon">●</span><div><small>RACHA DE ESTA SEMANA</small><strong>${trained.size} ${trained.size === 1 ? "día" : "días"}</strong><small>${trained.size >= goal ? `Meta de ${goal} días cumplida.` : `Te faltan ${Math.max(0, goal - trained.size)} días.`}</small></div></div>
-        <div class="week">${week.map((day) => `<div class="day ${trained.has(day.date) ? "done" : ""} ${day.date === today() ? "today" : ""}"><span>${day.label}</span><i>${trained.has(day.date) ? "✓" : "·"}</i></div>`).join("")}</div>
+        <div class="metric"><span class="metric-icon">${icon("flame")}</span><div><small>RACHA DE ESTA SEMANA</small><strong>${trained.size} ${trained.size === 1 ? "día" : "días"}</strong><small>${trained.size >= goal ? `Meta de ${goal} días cumplida.` : `Te faltan ${Math.max(0, goal - trained.size)} días.`}</small></div></div>
+        <div class="week">${week.map((day) => `<div class="day ${trained.has(day.date) ? "done" : ""} ${day.date === today() ? "today" : ""}"><span>${day.label}</span><i>${trained.has(day.date) ? icon("check") : ""}</i></div>`).join("")}</div>
       </article>
       <article class="card">
-        <div class="metric"><span class="metric-icon">◎</span><div><small>CONTROL DE ESFUERZO</small><strong>${effort ? `RIR ${formatNumber(effort.average)}` : "Sin datos"}</strong><small>${effort ? `${effort.inTargetPercent}% de series en zona 1–3 · ${escapeHtml(effort.workout.name)}` : "Registra una sesión para medir tu intensidad."}</small></div></div>
+        <div class="metric"><span class="metric-icon">${icon("target")}</span><div><small>CONTROL DE ESFUERZO</small><strong>${effort ? `RIR ${formatNumber(effort.average)}` : "Sin datos"}</strong><small>${effort ? `${effort.inTargetPercent}% de series en zona 1–3 · ${escapeHtml(effort.workout.name)}` : "Registra una sesión para medir tu intensidad."}</small></div></div>
       </article>
     </div>
-    <div class="grid dashboard" style="margin-top:18px">
+    <div class="grid dashboard">
       ${renderCalendar()}
-      <aside class="card accent">
-        <span class="metric-icon">✦</span><p class="section-label" style="margin-top:22px">SETTA COACH</p><h2>${escapeHtml(recommendation.title)}</h2><p class="muted">${escapeHtml(recommendation.text)}</p>
-        ${state.workouts.length ? '<button class="btn ghost" data-action="tab" data-tab="progress">Abrir Coach →</button>' : ""}
+      <aside class="card accent coach-card">
+        <span class="metric-icon">${icon("sparkles")}</span><p class="section-label">SETTA COACH</p><h2>${escapeHtml(recommendation.title)}</h2><p class="muted">${escapeHtml(recommendation.text)}</p>
+        ${state.workouts.length ? `<button class="btn ghost link" data-action="tab" data-tab="progress">Abrir Coach${icon("arrow-right")}</button>` : ""}
       </aside>
     </div>
   `;
@@ -332,7 +519,7 @@ function renderCalendar() {
   return `<article class="card calendar-card"><div class="calendar-heading"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><span class="calendar-counter">${total} ${total === 1 ? "sesión" : "sesiones"}</span></div>
     <p class="calendar-intro">${escapeHtml(title)} · explora tus días de entrenamiento.</p>
     <div class="calendar-preview">${latest.length ? latest.map(([date, count]) => `<span><b>${date.slice(-2)}</b><small>${count === 1 ? "Rutina" : `${count} rutinas`}</small></span>`).join("") : '<span><b>—</b><small>Aún sin sesiones</small></span>'}</div>
-    <button class="btn secondary full calendar-open" data-action="open-calendar">Abrir calendario <span aria-hidden="true">↗</span></button></article>`;
+    <button class="btn secondary full calendar-open" data-action="open-calendar">Abrir calendario${icon("arrow-up-right")}</button></article>`;
 }
 
 function renderCalendarModal() {
@@ -343,10 +530,11 @@ function renderCalendarModal() {
     const count = counts.get(date) || 0;
     cells.push(`<button type="button" class="calendar-day ${date === today() ? "is-today" : ""} ${date === state.calendarSelectedDate ? "is-selected" : ""}" data-action="calendar-day" data-date="${date}" aria-label="${formatDate(date)}${count ? `, ${count} ${count === 1 ? "sesión" : "sesiones"}` : ", sin sesiones"}" aria-pressed="${date === state.calendarSelectedDate}"><span>${day}</span>${count ? `<i aria-hidden="true">${count > 1 ? count : ""}</i>` : ""}</button>`);
   }
-  return `<div class="modal-backdrop calendar-backdrop"><section class="modal calendar-modal" role="dialog" aria-modal="true" aria-label="Calendario de entrenamientos">
-    <header class="calendar-modal-head"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><button class="calendar-close" data-action="close-modal" aria-label="Cerrar calendario">×</button></header>
-    <div class="calendar-modal-body"><div class="calendar-month"><strong>${escapeHtml(title)}</strong><div><button data-action="calendar-prev" aria-label="Mes anterior">‹</button><button data-action="calendar-next" aria-label="Mes siguiente">›</button></div></div>
-    <div class="calendar-weekdays">${["L", "M", "X", "J", "V", "S", "D"].map((day) => `<span>${day}</span>`).join("")}</div><div class="calendar-grid">${cells.join("")}</div>
+  return `<div class="modal-backdrop calendar-backdrop" data-key="backdrop:calendar" data-exit data-dismiss><section class="modal calendar-modal" role="dialog" aria-modal="true" aria-label="Calendario de entrenamientos">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    <header class="calendar-modal-head" data-key="calendar-head"><div><p class="section-label">TU REGISTRO</p><h2>Calendario</h2></div><button class="icon-button" data-action="close-modal" aria-label="Cerrar calendario">${icon("close")}</button></header>
+    <div class="calendar-modal-body sheet-swap" data-key="calendar-body"><div class="calendar-month"><strong>${escapeHtml(title)}</strong><div><button class="icon-button" data-action="calendar-prev" aria-label="Mes anterior">${icon("chevron-left")}</button><button class="icon-button" data-action="calendar-next" aria-label="Mes siguiente">${icon("chevron-right")}</button></div></div>
+    <div class="calendar-weekdays">${["L", "M", "X", "J", "V", "S", "D"].map((day) => `<span>${day}</span>`).join("")}</div><div class="calendar-grid" data-key="month:${state.calendarMonth}" data-dir="${state.calendarDirection}">${cells.join("")}</div>
     <p class="calendar-hint">Toca un día para ver tus rutinas por hora.</p></div></section></div>`;
 }
 
@@ -372,29 +560,34 @@ function renderDayModal() {
       const top = Math.max(clock ? clock.minutes * .6 : 874, previousTop + 100);
       previousTop = top;
       const exerciseCount = new Set((workout.sets || []).map((set) => set.exercise)).size;
-      return `<button class="agenda-event" style="top:${Math.min(top, 894)}px" data-action="calendar-routine" data-routine="${escapeHtml(workout.name.trim().toLocaleLowerCase("es"))}" data-id="${workout.id}" aria-label="${escapeHtml(workout.name)}, ${formatDate(date)}. Ver progreso"><small>${clock?.label || "Hora no disponible"}</small><strong>${escapeHtml(workout.name)}</strong><span>${exerciseCount} ejercicios · ${workout.durationMinutes} min</span><b aria-hidden="true">↗</b></button>`;
+      return `<button class="agenda-event" data-style="top:${Math.min(top, 894)}px" data-action="calendar-routine" data-routine="${escapeHtml(workout.name.trim().toLocaleLowerCase("es"))}" data-id="${workout.id}" aria-label="${escapeHtml(workout.name)}, ${formatDate(date)}. Ver progreso"><small>${clock?.label || "Hora no disponible"}</small><strong>${escapeHtml(workout.name)}</strong><span>${exerciseCount} ejercicios · ${workout.durationMinutes} min</span><b aria-hidden="true">${icon("arrow-up-right")}</b></button>`;
     }).join("");
     return `<div class="agenda-column ${date === state.calendarSelectedDate ? "is-selected" : ""}" data-date="${date}"><button class="agenda-day" data-action="agenda-select-day" data-date="${date}" aria-pressed="${date === state.calendarSelectedDate}"><small>${escapeHtml(weekday)}</small><strong>${index+1}</strong>${counts.get(date) ? '<i aria-hidden="true"></i>' : ""}</button><div class="agenda-lane">${cards}</div></div>`;
   }).join("");
-  const hours = Array.from({ length:25 }, (_, hour) => `<span style="top:${hour*36}px">${String(hour).padStart(2,"0")}:00</span>`).join("");
-  return `<div class="modal-backdrop calendar-backdrop"><section class="modal agenda-modal" role="dialog" aria-modal="true" aria-label="Entrenamientos por día y hora">
-    <header class="agenda-head"><div><p class="section-label">${escapeHtml(title)}</p><h2>${formatDate(state.calendarSelectedDate)}</h2><small>Desliza los días y toca una rutina para ver su progreso.</small></div><div><button data-action="calendar-back" aria-label="Volver al calendario">←</button><button data-action="close-modal" aria-label="Cerrar agenda">×</button></div></header>
-    <div class="agenda-scroll"><div class="agenda-axis"><div class="agenda-axis-head">HORA</div><div class="agenda-hours">${hours}</div></div><div class="agenda-board">${columns}</div></div></section></div>`;
+  const hours = Array.from({ length:25 }, (_, hour) => `<span data-style="top:${hour*36}px">${String(hour).padStart(2,"0")}:00</span>`).join("");
+  return `<div class="modal-backdrop calendar-backdrop" data-key="backdrop:calendar" data-exit data-dismiss><section class="modal agenda-modal" role="dialog" aria-modal="true" aria-label="Entrenamientos por día y hora">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    <header class="agenda-head" data-key="agenda-head"><div><p class="section-label">${escapeHtml(title)}</p><h2>${formatDate(state.calendarSelectedDate)}</h2><small>Desliza los días y toca una rutina para ver su progreso.</small></div><div><button class="icon-button" data-action="calendar-back" aria-label="Volver al calendario">${icon("arrow-left")}</button><button class="icon-button" data-action="close-modal" aria-label="Cerrar agenda">${icon("close")}</button></div></header>
+    <div class="agenda-scroll sheet-swap" data-key="agenda-body"><div class="agenda-axis"><div class="agenda-axis-head">HORA</div><div class="agenda-hours">${hours}</div></div><div class="agenda-board">${columns}</div></div></section></div>`;
 }
 
-function positionAgenda() {
+function positionAgenda(smooth) {
   const scroll = document.querySelector(".agenda-scroll");
   const selected = document.querySelector(".agenda-column.is-selected");
   if (!scroll || !selected) return;
-  scroll.scrollLeft = Math.max(0, selected.offsetLeft - scroll.clientWidth / 2);
   const event = selected.querySelector(".agenda-event");
-  scroll.scrollTop = Math.max(0, (event ? parseFloat(event.style.top) : 540) - 110);
+  scroll.scrollTo({
+    left: Math.max(0, selected.offsetLeft - scroll.clientWidth / 2),
+    top: Math.max(0, (event ? parseFloat(event.style.top) : 540) - 110),
+    behavior: smooth && !reduceMotion.matches ? "smooth" : "auto",
+  });
 }
 
 function moveCalendarMonth(delta) {
   const [year, month] = state.calendarMonth.split("-").map(Number);
   state.calendarMonth = new Date(Date.UTC(year, month - 1 + delta, 1)).toISOString().slice(0, 7);
   state.calendarSelectedDate = null;
+  state.calendarDirection = delta > 0 ? "forward" : "back";
   render();
 }
 
@@ -404,8 +597,8 @@ function renderTrain() {
     const routines = deriveRoutines();
     return `
       <div class="page-head"><div><p class="section-label">ENTRENAR</p><h1 class="page-title">¿Cómo quieres empezar?</h1><p class="muted">SETTA te muestra únicamente el siguiente paso.</p></div></div>
-      <button class="choice" data-action="new-workout"><span><strong>Crear una sesión nueva</strong><small>Define el día y registra los ejercicios uno por uno.</small></span><span>→</span></button>
-      ${routines.length ? `<section class="card accent" style="margin-top:16px"><p class="section-label">INICIO RÁPIDO</p><h2>Repite una rutina</h2><p class="muted">Recupera tu sesión anterior y recibe ajustes según cómo llegas hoy.</p><div class="routine-grid">${routines.map((routine, index) => routineCard(routine, index)).join("")}</div></section>` : ""}
+      <button class="choice" data-action="new-workout"><span class="choice-icon">${icon("plus")}</span><span class="choice-text"><strong>Crear una sesión nueva</strong><small>Define el día y registra los ejercicios uno por uno.</small></span>${icon("chevron-right")}</button>
+      ${routines.length ? `<section class="card accent"><p class="section-label">INICIO RÁPIDO</p><h2>Repite una rutina</h2><p class="muted">Recupera tu sesión anterior y recibe ajustes según cómo llegas hoy.</p><div class="routine-grid">${routines.map((routine, index) => routineCard(routine, index)).join("")}</div></section>` : ""}
     `;
   }
 
@@ -427,7 +620,7 @@ function renderReadiness() {
       </label>
       ${r.issueType === "discomfort" ? `<div class="grid two"><label class="field">Zona afectada<input data-readiness="issueArea" value="${escapeHtml(r.issueArea)}" placeholder="Ej. Hombro" /></label><label class="field">Nota opcional<input data-readiness="issueNote" value="${escapeHtml(r.issueNote)}" placeholder="Ej. Molestia al empujar" maxlength="200" /></label></div>` : ""}
       ${state.profile?.hasLimitations ? `<div class="notice warning"><strong>Tomaré en cuenta tu indicación.</strong><br>${escapeHtml(state.profile.limitationsNote || "SETTA evitará aumentos automáticos.")}</div>` : ""}
-      <div class="editor-actions"><button class="btn ghost" data-action="cancel-train">Cancelar</button><button class="btn" data-action="apply-routine">Ver recomendaciones →</button></div>
+      <div class="editor-actions"><button class="btn ghost" data-action="cancel-train">Cancelar</button><button class="btn" data-action="apply-routine">Ver recomendaciones${icon("arrow-right")}</button></div>
     </section>
   `;
 }
@@ -448,7 +641,7 @@ function renderWorkoutDetails() {
         <label class="field">N.º de ejercicios<select data-train="exerciseCount">${Array.from({length:Math.max(10,train.exercises.length)},(_,index)=>`<option ${train.exercises.length === index + 1 ? "selected" : ""}>${index+1}</option>`).join("")}</select></label>
         <label class="field">Duración (min)<input data-train="durationMinutes" type="number" min="1" value="${escapeHtml(train.durationMinutes)}" /></label>
       </div>
-      <div class="editor-actions"><button class="btn ghost" data-action="cancel-train">Cancelar</button><button class="btn" data-action="continue-exercises">Continuar a ejercicios →</button></div>
+      <div class="editor-actions"><button class="btn ghost" data-action="cancel-train">Cancelar</button><button class="btn" data-action="continue-exercises">Continuar a ejercicios${icon("arrow-right")}</button></div>
     </section>
   `;
 }
@@ -460,28 +653,32 @@ function renderExerciseEditor() {
   const complete = train.exercises.every(exerciseComplete);
   const finished = index === train.exercises.length - 1;
   const done = train.exercises.filter(exerciseComplete).length;
+  const direction = index >= navigation.exercise ? "forward" : "back";
+  navigation.exercise = index;
   return `
     <div class="page-head"><div><p class="section-label">${train.routine ? "PLAN PREPARADO" : "PASO 2 DE 2"}</p><h1 class="page-title">${escapeHtml(train.name)}</h1><p class="muted">Completa un ejercicio para avanzar al siguiente.</p></div></div>
-    ${train.readiness ? `<div class="notice" style="margin-bottom:14px"><strong>Rutina reutilizada con SETTA Coach.</strong> Energía ${train.readiness.energyLevel}/5 · Recuperación ${train.readiness.recoveryLevel}/5.</div>` : ""}
+    ${train.readiness ? `<div class="notice"><strong>Rutina reutilizada con SETTA Coach.</strong> Energía ${train.readiness.energyLevel}/5 · Recuperación ${train.readiness.recoveryLevel}/5.</div>` : ""}
     <section class="exercise-card">
-      <div style="display:flex;justify-content:space-between;gap:14px"><div><p class="section-label">EJERCICIO ${index + 1} DE ${train.exercises.length}</p><h2>Uno a la vez</h2></div><span class="pill">${done}/${train.exercises.length} listos</span></div>
-      <div class="progress-line" style="margin:16px 0 20px"><span style="width:${((index + 1) / train.exercises.length) * 100}%"></span></div>
-      ${state.profile?.rirFamiliarity === "new" && index === 0 ? '<div class="notice" style="margin-bottom:16px"><strong>RIR rápido:</strong> indica cuántas repeticiones más podías hacer con buena técnica. Si te quedaban 2, registra RIR 2.</div>' : ""}
-      <div class="grid two"><label class="field">Ejercicio<input data-exercise="exercise" value="${escapeHtml(exercise.exercise)}" placeholder="Ej. Press banca" /></label><label class="field">Grupo<select data-exercise="muscleGroup">${muscleOptions(exercise.muscleGroup)}</select></label></div>
-      <div style="margin-top:14px">${exercise.sets.map((set, setIndex) => setRow(set, setIndex)).join("")}</div>
-      <button class="btn ghost full" data-action="add-set" style="margin-top:10px">＋ Añadir serie</button>
-      <div class="editor-actions"><button class="btn ghost" data-action="previous-exercise">← ${index ? "Anterior" : "Datos"}</button>${finished ? "" : '<button class="btn" data-action="next-exercise">Siguiente ejercicio →</button>'}</div>
+      <div class="exercise-head"><div><p class="section-label">EJERCICIO ${index + 1} DE ${train.exercises.length}</p><h2>Uno a la vez</h2></div><span class="pill">${done}/${train.exercises.length} listos</span></div>
+      <div class="progress-line"><span data-style="width:${((index + 1) / train.exercises.length) * 100}%"></span></div>
+      <div class="exercise-body" data-key="exercise:${index}" data-dir="${direction}">
+        ${state.profile?.rirFamiliarity === "new" && index === 0 ? '<div class="notice"><strong>RIR rápido:</strong> indica cuántas repeticiones más podías hacer con buena técnica. Si te quedaban 2, registra RIR 2.</div>' : ""}
+        <div class="grid two"><label class="field">Ejercicio<input data-exercise="exercise" value="${escapeHtml(exercise.exercise)}" placeholder="Ej. Press banca" /></label><label class="field">Grupo<select data-exercise="muscleGroup">${muscleOptions(exercise.muscleGroup)}</select></label></div>
+        <div class="set-list">${exercise.sets.map((set, setIndex) => setRow(set, setIndex)).join("")}</div>
+        <button class="btn ghost full" data-action="add-set">${icon("plus")}Añadir serie</button>
+      </div>
+      <div class="editor-actions"><button class="btn ghost" data-action="previous-exercise">${icon("arrow-left")}${index ? "Anterior" : "Datos"}</button>${finished ? "" : `<button class="btn" data-action="next-exercise">Siguiente ejercicio${icon("arrow-right")}</button>`}</div>
     </section>
-    ${finished ? '<button class="btn secondary full add-exercise" data-action="add-exercise">＋ Añadir otro ejercicio a esta rutina</button>' : ""}
-    ${finished ? `<section class="card" style="margin-top:14px"><label class="field">Notas opcionales<textarea data-train="notes" placeholder="Técnica, sensaciones o algo para recordar...">${escapeHtml(train.notes)}</textarea></label></section>` : ""}
-    ${finished && complete ? `<div class="save-panel"><div><strong>Sesión completa</strong><small class="muted" style="display:block;margin-top:4px">Revisa y guarda cuando estés listo.</small></div><button class="btn" data-action="save-workout">${train.editingIds.length ? "Guardar cambios" : "Guardar entrenamiento"}</button></div>` : ""}
-    ${finished && !complete ? `<div class="notice warning" style="margin-top:14px;text-align:center">Aún falta completar ${train.exercises.length - done} ${train.exercises.length - done === 1 ? "ejercicio" : "ejercicios"}.</div>` : ""}
-    <button class="btn ghost full" data-action="cancel-train" style="margin-top:10px">Cancelar sesión</button>
+    ${finished ? `<button class="btn secondary full add-exercise" data-action="add-exercise">${icon("plus")}Añadir otro ejercicio a esta rutina</button>` : ""}
+    ${finished ? `<section class="card"><label class="field">Notas opcionales<textarea data-train="notes" placeholder="Técnica, sensaciones o algo para recordar...">${escapeHtml(train.notes)}</textarea></label></section>` : ""}
+    ${finished && complete ? `<div class="save-panel" data-key="save-panel"><div><strong>Sesión completa</strong><small class="muted">Revisa y guarda cuando estés listo.</small></div><button class="btn" data-action="save-workout">${train.editingIds.length ? "Guardar cambios" : "Guardar entrenamiento"}</button></div>` : ""}
+    ${finished && !complete ? `<div class="notice warning centered" data-key="save-pending">Aún falta completar ${train.exercises.length - done} ${train.exercises.length - done === 1 ? "ejercicio" : "ejercicios"}.</div>` : ""}
+    <button class="btn ghost full" data-action="cancel-train">Cancelar sesión</button>
   `;
 }
 
 function setRow(set, index) {
-  return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">Kg<input data-set="weight" data-set-index="${index}" type="text" inputmode="decimal" autocomplete="off" placeholder="12,5" aria-label="Peso en kg para serie ${index+1}, admite decimales" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""} aria-label="Quitar serie ${index+1}">×</button></div>`;
+  return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">Kg<input data-set="weight" data-set-index="${index}" type="text" inputmode="decimal" autocomplete="off" placeholder="12,5" aria-label="Peso en kg para serie ${index+1}, admite decimales" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""} aria-label="Quitar serie ${index+1}">${icon("close")}</button></div>`;
 }
 
 function renderProgress() {
@@ -504,7 +701,7 @@ function renderProgress() {
         <p class="section-label">PROGRESO DE RIR</p><h2>Esfuerzo por rutina</h2>
         ${routineGroups.length ? `
           <div class="routine-switcher" role="tablist" aria-label="Seleccionar rutina">${routineGroups.map((routine) => `<button role="tab" aria-selected="${routine.key === state.progressRoutine}" class="${routine.key === state.progressRoutine ? "active" : ""}" data-action="select-rir-routine" data-routine="${escapeHtml(routine.key)}">${escapeHtml(routine.name)}</button>`).join("")}</div>
-          ${state.progressSessionId && sessionIndex >= 0 ? `<p class="progress-selection">Sesión del ${formatDate(currentSession.date)} <button data-action="progress-latest">Ver la más reciente →</button></p>` : ""}
+          ${state.progressSessionId && sessionIndex >= 0 ? `<p class="progress-selection" data-key="progress-selection">Sesión del ${formatDate(currentSession.date)} <button data-action="progress-latest">Ver la más reciente${icon("arrow-right")}</button></p>` : ""}
           <div class="rir-summary">
             <div><small>RIR MEDIO</small><strong>${formatNumber(currentSession.averageRir)}</strong></div>
             <div><small>EN ZONA 1–3</small><strong>${currentSession.inTargetPercent}%</strong></div>
@@ -523,22 +720,31 @@ function renderProgress() {
 
 function renderHistory() {
   return `
-    <div class="page-head"><div><p class="section-label">REGISTRO</p><h1 class="page-title">Historial de sesiones</h1><p class="muted">Revisa, corrige o reutiliza cualquier entrenamiento.</p></div><button class="btn secondary" data-action="new-workout">＋ Nueva sesión</button></div>
+    <div class="page-head"><div><p class="section-label">REGISTRO</p><h1 class="page-title">Historial de sesiones</h1><p class="muted">Revisa, corrige o reutiliza cualquier entrenamiento.</p></div><button class="btn secondary" data-action="new-workout">${icon("plus")}Nueva sesión</button></div>
     <section class="card"><div class="list">${state.workouts.length ? state.workouts.map(workoutRow).join("") : emptyState("Tu historial está listo para empezar.")}</div></section>
   `;
 }
 
 function workoutRow(workout) {
   const exercises = new Set((workout.sets || []).map((set) => set.exercise)).size;
-  return `<article class="list-item"><div><strong>${escapeHtml(workout.name)}</strong><small>${formatDate(workout.workoutDate)} · ${workout.durationMinutes} min · ${exercises} ejercicios · ${(workout.sets || []).length} series</small></div><div style="display:flex;gap:6px"><button class="btn ghost icon-btn" data-action="edit-workout" data-id="${workout.id}" aria-label="Editar">✎</button><button class="btn ghost icon-btn" data-action="delete-workout" data-id="${workout.id}" aria-label="Eliminar">×</button></div></article>`;
+  return `<article class="list-item" data-key="workout:${workout.id}" data-exit="collapse"><div><strong>${escapeHtml(workout.name)}</strong><small>${formatDate(workout.workoutDate)} · ${workout.durationMinutes} min · ${exercises} ejercicios · ${(workout.sets || []).length} series</small></div><div class="row-actions"><button class="btn ghost icon-btn" data-action="edit-workout" data-id="${workout.id}" aria-label="Editar">${icon("pencil")}</button><button class="btn ghost icon-btn" data-action="delete-workout" data-id="${workout.id}" aria-label="Eliminar">${icon("trash")}</button></div></article>`;
 }
 
 function renderModal() {
   if (state.modal === "calendar") return renderCalendarModal();
   if (state.modal === "calendar-day") return renderDayModal();
   if (state.modal === "profile") return renderProfileModal();
+  if (state.modal === "confirm-delete") return renderDeleteModal();
   if (state.modal === "tutorial") return renderTutorial();
   return "";
+}
+
+function renderDeleteModal() {
+  const workout = state.workouts.find((item) => String(item.id) === String(state.pendingDeleteId));
+  return `<div class="modal-backdrop confirm-backdrop" data-key="backdrop:confirm" data-exit data-dismiss><section class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-label="Eliminar sesión">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    <div class="modal-body"><span class="metric-icon danger">${icon("trash")}</span><h2>¿Eliminar esta sesión?</h2><p class="muted">${workout ? `${escapeHtml(workout.name)} · ${formatDate(workout.workoutDate)}. ` : ""}Se borrará completa y esta acción no se puede deshacer.</p></div>
+    <footer class="modal-foot confirm-foot"><button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn danger" data-action="confirm-delete">Eliminar sesión</button></footer></section></div>`;
 }
 
 function renderProfileModal() {
@@ -546,7 +752,7 @@ function renderProfileModal() {
   if (state.profile && !state.profileEditing) {
     const profile = state.profile;
     const goal = { strength:"Ganar fuerza", hypertrophy:"Ganar músculo", recomposition:"Recomposición", general:"Salud y constancia" }[profile.primaryGoal];
-    return `<div class="modal-backdrop profile-backdrop"><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><header class="modal-head"><button class="profile-close" data-action="close-modal" aria-label="Cerrar perfil">×</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatNumber(profile.weightKg)} kg · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div></div><footer class="modal-foot profile-foot"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
+    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatNumber(profile.weightKg)} kg · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div></div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
   }
   const step = state.profileStep;
   const titles = ["Datos físicos", "Experiencia y RIR", "Tu plan", "Recuperación"];
@@ -558,17 +764,19 @@ function renderProfileModal() {
     `<p class="muted">Ajusta el objetivo a tu disponibilidad real.</p>${select("Objetivo principal", "primaryGoal", [["strength","Ganar fuerza"],["hypertrophy","Ganar músculo"],["recomposition","Recomposición"],["general","Salud y constancia"]])}<div class="grid two">${field("Días por semana", "daysPerWeek", "number", 'min="1" max="7" inputmode="numeric"')}${field("Minutos por sesión", "sessionMinutes", "number", 'min="15" max="240" inputmode="numeric"')}</div>${select("Equipamiento", "equipment", [["commercial_gym","Gimnasio completo"],["home_gym","Gimnasio en casa"],["bodyweight","Peso corporal"]])}`,
     `<p class="muted">SETTA tiene en cuenta tu descanso y las indicaciones que compartas.</p>${field("Sueño promedio (horas)", "sleepHours", "text", 'inputmode="decimal" placeholder="7,5"')}<label class="field">Dolor o limitación que debamos respetar<textarea data-profile="limitationsNote" maxlength="300" placeholder="Déjalo vacío si entrenas con normalidad.">${escapeHtml(p.limitationsNote)}</textarea></label><div class="notice">Puedes actualizar estos datos cuando cambie tu situación.</div>`,
   ][step];
-  return `<div class="modal-backdrop profile-backdrop"><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><header class="modal-head"><button class="profile-close" data-action="${state.profile ? "profile-cancel" : "logout"}" aria-label="${state.profile ? "Cerrar edición" : "Salir"}">×</button><p class="section-label">SETTA COACH · ${step+1} DE 4</p><h2>Tu punto de partida</h2><div class="profile-steps" aria-hidden="true">${titles.map((title, index) => `<span class="${index <= step ? "active" : ""}"></span>`).join("")}</div></header><form id="profile-form" novalidate><div class="modal-body profile-step"><h3>${titles[step]}</h3>${content}</div><footer class="modal-foot profile-foot">${step || state.profile ? `<button type="button" class="btn ghost" data-action="profile-back">${step ? "← Atrás" : "Cancelar"}</button>` : ""}<button class="btn" type="submit">${step === 3 ? "Guardar perfil" : "Continuar →"}</button></footer></form></section></div>`;
+  const direction = step >= navigation.profileStep ? "forward" : "back";
+  navigation.profileStep = step;
+  return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:edit"><button class="icon-button profile-close" data-action="${state.profile ? "profile-cancel" : "logout"}" aria-label="${state.profile ? "Cerrar edición" : "Salir"}">${icon("close")}</button><p class="section-label">SETTA COACH · ${step+1} DE 4</p><h2>Tu punto de partida</h2><div class="profile-steps" aria-hidden="true">${titles.map((title, index) => `<span class="${index <= step ? "active" : ""}"></span>`).join("")}</div></header><form id="profile-form" data-key="profile-form" novalidate><div class="modal-body profile-step" data-key="profile-step:${step}" data-dir="${direction}"><h3>${titles[step]}</h3>${content}</div><footer class="modal-foot profile-foot">${step || state.profile ? `<button type="button" class="btn ghost" data-action="profile-back">${step ? `${icon("arrow-left")}Atrás` : "Cancelar"}</button>` : ""}<button class="btn" type="submit">${step === 3 ? "Guardar perfil" : `Continuar${icon("arrow-right")}`}</button></footer></form></section></div>`;
 }
 
 function renderTutorial() {
-  return `<div class="tour-layer" role="dialog" aria-modal="true" aria-label="Tutorial de SETTA"><div class="tour-shade"></div><div class="tour-scrim tour-scrim-top"></div><div class="tour-scrim tour-scrim-bottom"></div><div class="tour-scrim tour-scrim-left"></div><div class="tour-scrim tour-scrim-right"></div><div class="tour-spotlight" aria-hidden="true"></div><section class="tour-card" aria-live="polite">${tutorialCardContent()}</section></div>`;
+  return `<div class="tour-layer" data-key="tour" role="dialog" aria-modal="true" aria-label="Tutorial de SETTA"><div class="tour-shade"></div><div class="tour-scrim tour-scrim-top"></div><div class="tour-scrim tour-scrim-bottom"></div><div class="tour-scrim tour-scrim-left"></div><div class="tour-scrim tour-scrim-right"></div><div class="tour-spotlight" aria-hidden="true"></div><section class="tour-card" aria-live="polite">${tutorialCardContent()}</section></div>`;
 }
 
 function tutorialCardContent() {
   const steps = tutorialSteps();
   const step = steps[state.tutorialStep];
-  return `<div class="tour-top"><span class="section-label">GUÍA · ${state.tutorialStep+1}/${steps.length}</span><button data-action="skip-tutorial" aria-label="Saltar tutorial">Saltar ×</button></div><h2>${step.title}</h2><p>${step.text}</p><div class="tour-progress" aria-hidden="true">${steps.map((_, index) => `<i class="${index <= state.tutorialStep ? "active" : ""}"></i>`).join("")}</div><div class="tour-actions"><button class="btn ghost" data-action="previous-tutorial" ${state.tutorialStep ? "" : "disabled"}>← Atrás</button><button class="btn" data-action="next-tutorial">${state.tutorialStep === steps.length-1 ? "Terminar" : "Siguiente →"}</button></div>`;
+  return `<div class="tour-top"><span class="section-label">GUÍA · ${state.tutorialStep+1}/${steps.length}</span><button data-action="skip-tutorial" aria-label="Saltar tutorial">Saltar${icon("close")}</button></div><h2>${step.title}</h2><p>${step.text}</p><div class="tour-progress" aria-hidden="true">${steps.map((_, index) => `<i class="${index <= state.tutorialStep ? "active" : ""}"></i>`).join("")}</div><div class="tour-actions"><button class="btn ghost" data-action="previous-tutorial" ${state.tutorialStep ? "" : "disabled"}>${icon("arrow-left")}Atrás</button><button class="btn" data-action="next-tutorial">${state.tutorialStep === steps.length-1 ? "Terminar" : `Siguiente${icon("arrow-right")}`}</button></div>`;
 }
 
 function tutorialSteps() {
@@ -605,9 +813,7 @@ function showTutorialStep() {
   const sameScene = document.querySelector(".tour-layer") && state.tab === step.tab &&
     (step.tab !== "train" || state.train.stage === step.stage);
   if (sameScene) {
-    const card = document.querySelector(".tour-card");
-    card.innerHTML = tutorialCardContent();
-    card.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", handleAction));
+    patch(document.querySelector(".tour-card"), tutorialCardContent());
     positionTutorial(true);
     return;
   }
@@ -675,7 +881,7 @@ function muscleOptions(selected) {
 }
 
 function emptyState(text) {
-  return `<div class="empty"><div>${escapeHtml(text)}</div></div>`;
+  return `<div class="empty"><div><span class="metric-icon">${icon("dumbbell")}</span><p>${escapeHtml(text)}</p></div></div>`;
 }
 
 function currentWeek() {
@@ -703,7 +909,7 @@ function deriveRoutines() {
 
 function routineCard(routine, index) {
   const exercises = [...new Set((routine.latest.sets || []).map((set) => set.exercise))];
-  return `<button class="routine-card" data-action="repeat-routine" data-routine="${escapeHtml(routine.key)}"><div style="display:flex;justify-content:space-between;gap:10px"><div style="min-width:0"><strong class="truncate">${escapeHtml(routine.name)}</strong><small class="muted">Última vez: ${formatDate(routine.latest.workoutDate)} · ${exercises.length} ejercicios</small></div>${index === 0 ? '<span class="pill">Siguiente</span>' : ""}</div><div class="routine-tags">${exercises.slice(0,3).map((item) => `<span>${escapeHtml(item)}</span>`).join("")}${exercises.length > 3 ? `<span>+${exercises.length-3}</span>` : ""}</div></button>`;
+  return `<button class="routine-card" data-action="repeat-routine" data-routine="${escapeHtml(routine.key)}"><div class="routine-head"><div><strong class="truncate">${escapeHtml(routine.name)}</strong><small class="muted">Última vez: ${formatDate(routine.latest.workoutDate)} · ${exercises.length} ejercicios</small></div>${index === 0 ? '<span class="pill">Siguiente</span>' : ""}</div><div class="routine-tags">${exercises.slice(0,3).map((item) => `<span>${escapeHtml(item)}</span>`).join("")}${exercises.length > 3 ? `<span>+${exercises.length-3}</span>` : ""}</div></button>`;
 }
 
 function exerciseProgress() {
@@ -773,14 +979,14 @@ function rirSessionRow(session, latest) {
   const position = Math.max(0, Math.min(100, (session.averageRir / 5) * 100));
   return `<article class="rir-session ${latest ? "latest" : ""}">
     <div><strong>${formatDate(session.date)}</strong><small>${session.setCount} series · ${session.inTargetPercent}% en zona</small></div>
-    <div class="rir-scale" aria-label="RIR medio ${formatNumber(session.averageRir)} de 5"><span style="left:${position}%"></span></div>
+    <div class="rir-scale" aria-label="RIR medio ${formatNumber(session.averageRir)} de 5"><span data-style="left:${position}%"></span></div>
     <b>RIR ${formatNumber(session.averageRir)}</b>
   </article>`;
 }
 
 function rirExerciseRow(item) {
   const width = Math.max(4, Math.min(100, (item.averageRir / 5) * 100));
-  return `<div class="rir-exercise"><span class="truncate">${escapeHtml(item.exercise)}</span><i><b style="width:${width}%"></b></i><strong>${formatNumber(item.averageRir)}</strong></div>`;
+  return `<div class="rir-exercise"><span class="truncate">${escapeHtml(item.exercise)}</span><i><b data-style="width:${width}%"></b></i><strong>${formatNumber(item.averageRir)}</strong></div>`;
 }
 
 function coachSummary() {
@@ -870,7 +1076,9 @@ async function saveWorkout() {
 }
 
 async function deleteWorkout(id) {
-  if (!confirm("¿Eliminar esta sesión completa? Esta acción no se puede deshacer.")) return;
+  state.modal = null;
+  state.pendingDeleteId = null;
+  render();
   try {
     await api(`/api/workouts?id=${encodeURIComponent(id)}`, { method:"DELETE" });
     state.workouts = state.workouts.filter((item) => String(item.id) !== String(id));
@@ -895,74 +1103,101 @@ function restoreDraft() {
   } catch { localStorage.removeItem(draftKey()); }
 }
 
-function bindEvents() {
-  document.querySelectorAll("[data-action]").forEach((element) => element.addEventListener("click", handleAction));
-  document.querySelectorAll("[data-profile]").forEach((element) => {
-    const update = () => {
-      state.profileDraft[element.dataset.profile] = element.value;
-      if (element.dataset.profile === "rirFamiliarity") render();
-    };
-    element.addEventListener(element.tagName === "SELECT" ? "change" : "input", update);
+// The DOM is patched rather than rebuilt, so every listener is delegated once
+// from the app root instead of being bound to nodes on each render.
+function installEvents() {
+  app.addEventListener("click", (event) => {
+    const authMode = event.target.closest("[data-auth-mode]");
+    if (authMode) {
+      state.authMode = authMode.dataset.authMode;
+      renderAuth();
+      return;
+    }
+    const rating = event.target.closest("[data-rating]");
+    if (rating) {
+      state.train.readiness[rating.dataset.rating] = Number(rating.dataset.value);
+      render();
+      return;
+    }
+    const actionable = event.target.closest("[data-action]");
+    if (actionable) {
+      if (!actionable.disabled) handleAction(actionable);
+      return;
+    }
+    if (event.target.hasAttribute("data-dismiss")) { state.modal = null; render(); }
   });
-  document.querySelector(".calendar-backdrop")?.addEventListener("click", (event) => {
-    if (event.target === event.currentTarget) { state.modal = null; render(); }
+  app.addEventListener("input", (event) => {
+    const element = event.target;
+    const data = element.dataset;
+    if (data.profile) {
+      state.profileDraft[data.profile] = element.value;
+      if (data.profile === "rirFamiliarity") render();
+    } else if (data.train) {
+      if (data.train === "exerciseCount") resizeExercises(Number(element.value));
+      else if (data.train === "muscleGroup") { state.train.muscleGroup = element.value; state.train.exercises.forEach((exercise) => { if (!exercise.exercise) exercise.muscleGroup = element.value; }); }
+      else state.train[data.train] = element.value;
+      saveDraft();
+    } else if (data.exercise || data.set) {
+      const before = trainProgress();
+      const exercise = state.train.exercises[state.train.activeExercise];
+      if (data.exercise) exercise[data.exercise] = element.value;
+      else exercise.sets[Number(data.setIndex)][data.set] = element.value;
+      saveDraft();
+      // Typing the last value of a session reveals Guardar entrenamiento at once.
+      if (trainProgress() !== before) render();
+    } else if (data.readiness) {
+      state.train.readiness[data.readiness] = element.value;
+      if (data.readiness === "issueType") render();
+    }
   });
-  document.querySelectorAll("[data-train]").forEach((element) => element.addEventListener("input", () => {
-    const key = element.dataset.train;
-    if (key === "exerciseCount") resizeExercises(Number(element.value));
-    else if (key === "muscleGroup") { state.train.muscleGroup = element.value; state.train.exercises.forEach((exercise) => { if (!exercise.exercise) exercise.muscleGroup = element.value; }); }
-    else state.train[key] = element.value;
-    saveDraft();
-  }));
-  document.querySelectorAll("[data-exercise]").forEach((element) => element.addEventListener("input", () => {
-    state.train.exercises[state.train.activeExercise][element.dataset.exercise] = element.value;
-    saveDraft();
-  }));
-  document.querySelectorAll("[data-set]").forEach((element) => element.addEventListener("input", () => {
-    state.train.exercises[state.train.activeExercise].sets[Number(element.dataset.setIndex)][element.dataset.set] = element.value;
-    saveDraft();
-  }));
-  document.querySelectorAll("[data-rating]").forEach((element) => element.addEventListener("click", () => {
-    state.train.readiness[element.dataset.rating] = Number(element.dataset.value);
-    render();
-  }));
-  document.querySelectorAll("[data-readiness]").forEach((element) => element.addEventListener("input", () => {
-    state.train.readiness[element.dataset.readiness] = element.value;
-    if (element.dataset.readiness === "issueType") render();
-  }));
-  document.querySelector("#profile-form")?.addEventListener("submit", saveProfile);
+  app.addEventListener("submit", (event) => {
+    if (event.target.id === "auth-form") handleAuth(event);
+    if (event.target.id === "profile-form") saveProfile(event);
+  });
 }
 
-function handleAction(event) {
-  const action = event.currentTarget.dataset.action;
-  if (action === "open-calendar") { state.modal = "calendar"; render(); }
+function trainProgress() {
+  return state.train.exercises.filter(exerciseComplete).length;
+}
+
+// Moving between exercises keeps the card in place, so bring its top back
+// into view when the step was taken from further down the page.
+function revealExercise() {
+  const card = document.querySelector(".exercise-card");
+  if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: "start", behavior: reduceMotion.matches ? "auto" : "smooth" });
+}
+
+function handleAction(element) {
+  const { action } = element.dataset;
+  if (action === "open-calendar") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
   if (action === "calendar-prev") moveCalendarMonth(-1);
   if (action === "calendar-next") moveCalendarMonth(1);
-  if (action === "calendar-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; state.modal = "calendar-day"; render(); }
-  if (action === "calendar-back") { state.modal = "calendar"; render(); }
-  if (action === "agenda-select-day") { state.calendarSelectedDate = event.currentTarget.dataset.date; render(); }
-  if (action === "calendar-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.progressSessionId = event.currentTarget.dataset.id; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
-  if (action === "tab") { state.tab = event.currentTarget.dataset.tab; if (state.tab === "progress") state.progressSessionId = null; render(); }
-  if (action === "select-rir-routine") { state.progressRoutine = event.currentTarget.dataset.routine; state.progressSessionId = null; render(); }
+  if (action === "calendar-day") { state.calendarSelectedDate = element.dataset.date; state.modal = "calendar-day"; render(); }
+  if (action === "calendar-back") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
+  if (action === "agenda-select-day") { state.calendarSelectedDate = element.dataset.date; render(); }
+  if (action === "calendar-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = element.dataset.id; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
+  if (action === "tab") { state.tab = element.dataset.tab; if (state.tab === "progress") state.progressSessionId = null; render(); }
+  if (action === "select-rir-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = null; render(); }
   if (action === "progress-latest") { state.progressSessionId = null; render(); }
   if (action === "new-workout") startNewWorkout();
-  if (action === "repeat-routine") prepareRoutine(event.currentTarget.dataset.routine);
+  if (action === "repeat-routine") prepareRoutine(element.dataset.routine);
   if (action === "apply-routine") applyRoutine();
   if (action === "cancel-train") { state.train = emptyTrain(); localStorage.removeItem(draftKey()); state.tab = "train"; render(); }
   if (action === "continue-exercises") { if (!state.train.name.trim() || !state.train.workoutDate || Number(state.train.durationMinutes) < 1) return toast("Completa los datos de la sesión.","error"); state.train.stage = "exercises"; saveDraft(); render(); }
-  if (action === "previous-exercise") { if (state.train.activeExercise > 0) state.train.activeExercise -= 1; else state.train.stage = "details"; render(); }
-  if (action === "next-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de avanzar.","error"); state.train.activeExercise += 1; saveDraft(); render(); }
-  if (action === "add-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de añadir otro.", "error"); if (state.train.exercises.length >= 30) return toast("El máximo es 30 ejercicios por sesión.", "error"); state.train.exercises.push(blankExercise(state.train.muscleGroup)); state.train.exerciseCount = state.train.exercises.length; state.train.activeExercise = state.train.exercises.length - 1; saveDraft(); render(); }
+  if (action === "previous-exercise") { if (state.train.activeExercise > 0) state.train.activeExercise -= 1; else state.train.stage = "details"; render(); revealExercise(); }
+  if (action === "next-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de avanzar.","error"); state.train.activeExercise += 1; saveDraft(); render(); revealExercise(); }
+  if (action === "add-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de añadir otro.", "error"); if (state.train.exercises.length >= 30) return toast("El máximo es 30 ejercicios por sesión.", "error"); state.train.exercises.push(blankExercise(state.train.muscleGroup)); state.train.exerciseCount = state.train.exercises.length; state.train.activeExercise = state.train.exercises.length - 1; saveDraft(); render(); revealExercise(); }
   if (action === "add-set") { const sets = state.train.exercises[state.train.activeExercise].sets; sets.push({ ...(sets.at(-1) || {weight:"",reps:"",rir:"2"}) }); saveDraft(); render(); }
-  if (action === "remove-set") { const sets = state.train.exercises[state.train.activeExercise].sets; if (sets.length > 1) sets.splice(Number(event.currentTarget.dataset.setIndex),1); saveDraft(); render(); }
+  if (action === "remove-set") { const sets = state.train.exercises[state.train.activeExercise].sets; if (sets.length > 1) sets.splice(Number(element.dataset.setIndex),1); saveDraft(); render(); }
   if (action === "save-workout") saveWorkout();
-  if (action === "edit-workout") editWorkout(event.currentTarget.dataset.id);
-  if (action === "delete-workout") deleteWorkout(event.currentTarget.dataset.id);
+  if (action === "edit-workout") editWorkout(element.dataset.id);
+  if (action === "delete-workout") { state.pendingDeleteId = element.dataset.id; state.modal = "confirm-delete"; render(); }
+  if (action === "confirm-delete") deleteWorkout(state.pendingDeleteId);
   if (action === "profile") { openProfile(); render(); }
   if (action === "edit-profile") { state.profileEditing = true; state.profileStep = 0; render(); }
   if (action === "profile-cancel") { state.profileEditing = false; state.profileDraft = profileDraft(); render(); }
   if (action === "profile-back") { if (state.profileStep) state.profileStep -= 1; else if (state.profile) state.profileEditing = false; render(); }
-  if (action === "profile-experience") { state.profileDraft.hasTrainedBefore = event.currentTarget.dataset.value === "trained"; render(); }
+  if (action === "profile-experience") { state.profileDraft.hasTrainedBefore = element.dataset.value === "trained"; render(); }
   if (action === "show-tutorial") startTutorial();
   if (action === "logout") logout();
   if (action === "close-modal") { state.modal = null; render(); }
@@ -1051,12 +1286,14 @@ async function logout() {
   state.profile = null;
   state.workouts = [];
   state.modal = null;
+  state.authMode = "login";
   state.train = emptyTrain();
   render();
 }
 
 function showFatalRecovery(error) {
   console.error(error);
+  document.documentElement.classList.remove("has-sheet");
   app.innerHTML = `<main class="auth-shell"><section class="auth-card">${brandLockup()}<p class="eyebrow">SETTA</p><h1>Necesitamos recargar la app.</h1><p class="muted">Tu entrenamiento en curso permanece guardado como borrador. Actualizaremos la interfaz sin borrar tus datos.</p><button id="recover-app" class="btn full">Actualizar SETTA</button></section></main>`;
   document.querySelector("#recover-app")?.addEventListener("click", async () => {
     try {
@@ -1071,7 +1308,8 @@ function showFatalRecovery(error) {
 window.addEventListener("error", (event) => showFatalRecovery(event.error || event.message));
 window.addEventListener("unhandledrejection", (event) => showFatalRecovery(event.reason));
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && ["calendar", "calendar-day"].includes(state.modal)) { state.modal = null; render(); }
+  const dismissable = ["calendar", "calendar-day", "confirm-delete"].includes(state.modal) || (state.modal === "profile" && state.profile && !state.profileEditing);
+  if (event.key === "Escape" && dismissable) { state.modal = null; render(); }
   if (event.key === "Escape" && state.modal === "tutorial") finishTutorial();
 });
 let tutorialPositionFrame = 0;
