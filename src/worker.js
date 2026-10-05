@@ -509,11 +509,13 @@ async function requireUser(request, env) {
   const token = readCookie(request, SESSION_COOKIE);
   if (!token) return json({ error: "Inicia sesión para continuar." }, 401);
 
+  // datetime() also normalizes the ISO values stored by sessions issued before
+  // issueSession() switched to sqliteTimestamp().
   const user = await env.SETTA_DB.prepare(
     `SELECT u.id, u.email, u.display_name, u.created_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP`,
+     WHERE s.token_hash = ? AND datetime(s.expires_at) > CURRENT_TIMESTAMP`,
   ).bind(await sha256(token)).first();
 
   return user || json({ error: "Tu sesión venció. Inicia sesión nuevamente." }, 401);
@@ -521,7 +523,7 @@ async function requireUser(request, env) {
 
 async function issueSession(response, env, userId) {
   const token = randomToken(32);
-  const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString();
+  const expiresAt = sqliteTimestamp(Date.now() + SESSION_DAYS * 86400_000);
   await env.SETTA_DB.prepare(
     "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)",
   ).bind(userId, await sha256(token), expiresAt).run();
