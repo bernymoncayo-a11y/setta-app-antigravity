@@ -84,9 +84,12 @@ function secureAssetResponse(response) {
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  // app.js templates still use style="…" attributes, so those stay allowed while
+  // inline <style> blocks do not. style-src is the fallback for browsers that
+  // ignore style-src-elem/style-src-attr.
   headers.set(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
   );
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
@@ -506,11 +509,13 @@ async function requireUser(request, env) {
   const token = readCookie(request, SESSION_COOKIE);
   if (!token) return json({ error: "Inicia sesión para continuar." }, 401);
 
+  // datetime() also normalizes the ISO values stored by sessions issued before
+  // issueSession() switched to sqliteTimestamp().
   const user = await env.SETTA_DB.prepare(
     `SELECT u.id, u.email, u.display_name, u.created_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > CURRENT_TIMESTAMP`,
+     WHERE s.token_hash = ? AND datetime(s.expires_at) > CURRENT_TIMESTAMP`,
   ).bind(await sha256(token)).first();
 
   return user || json({ error: "Tu sesión venció. Inicia sesión nuevamente." }, 401);
@@ -518,7 +523,7 @@ async function requireUser(request, env) {
 
 async function issueSession(response, env, userId) {
   const token = randomToken(32);
-  const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString();
+  const expiresAt = sqliteTimestamp(Date.now() + SESSION_DAYS * 86400_000);
   await env.SETTA_DB.prepare(
     "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)",
   ).bind(userId, await sha256(token), expiresAt).run();

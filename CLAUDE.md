@@ -21,6 +21,35 @@ Lee `docs/CLAUDE_HANDOFF.md` antes de cambiar flujos de producto, datos o despli
 - Al cambiar recursos offline, revisa la versión de caché del service worker. `app.js` y `styles.css` usan red primero con respaldo offline.
 - Un push a `source-migration` activa `.github/workflows/deploy-cloudflare.yml`: prepara D1, aplica migraciones y despliega. Revisa el diff, el estado del workflow y la app publicada. No apliques cambios a datos reales para probar una pantalla.
 
+## Comandos
+
+```bash
+npm install
+npm run db:migrate:local   # D1 local en .wrangler/ (nunca la de producción)
+npm run dev                # wrangler dev → http://localhost:8787
+npm run check              # node --check src/worker.js (lo único que valida CI)
+```
+
+No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
+
+## Reglas técnicas
+
+- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0004` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
+- API: el JSON va en camelCase y la base en snake_case; la conversión está en `serialize*`. Toda consulta filtra por `user_id`, y para editar o borrar se usa `WHERE id = ? AND user_id = ?`.
+- Idempotencia: `POST /api/workouts` usa `saveToken`, con `UNIQUE(user_id, save_token)`. La transferencia desde Sites usa `sites-transfer-<sourceId>`.
+- HTML: todo texto del usuario pasa por `escapeHtml()` antes de entrar en las plantillas de `app.js`.
+- Contraseñas: los hashes nuevos son `scrypt-v1$…` (con `node:crypto`). Se siguen verificando los PBKDF2 heredados; no rompas esa compatibilidad.
+- Migración Sites: `/api/migrations/sites/prepare` solo acepta el origen de la demo y un JWT ES256 firmado. `/claim` requiere sesión. No cambies `SITES_MIGRATION_PUBLIC_JWK` sin coordinarlo con la demo.
+- `wrangler.jsonc`: el `database_id` de marcador se queda así; CI lo reemplaza al desplegar. No le pongas comentarios: `scripts/configure-cloudflare.mjs` lo lee con `JSON.parse`.
+- Cabeceras: `assets.run_worker_first` hace que el Worker atienda también los archivos estáticos, y `secureAssetResponse()` les pone la CSP y el resto de cabeceras. Compruébalo con `curl -I` sobre `/` y `/app.js` en `wrangler dev`.
+- Fechas: lo que se compara con `CURRENT_TIMESTAMP` se guarda con `sqliteTimestamp()`, no con `toISOString()`.
+- No tocar `recovery/sites-production/`.
+- Commits: en inglés con prefijo convencional (`feat:`, `fix:`, `ci:`, `docs:`).
+
+## Pendientes técnicos
+
+- La CSP permite atributos `style` en línea (`style-src-attr 'unsafe-inline'`) porque las plantillas de `public/app.js` tienen 25. Para retirarlo hay que pasarlos a clases de `styles.css` o aplicarlos con `element.style` después de renderizar. Detectado el 4 oct 2026 al activar las cabeceras en los archivos estáticos.
+
 ## Documentación
 
 - `docs/CLAUDE_HANDOFF.md`: decisiones del producto, estado y pruebas pendientes.
