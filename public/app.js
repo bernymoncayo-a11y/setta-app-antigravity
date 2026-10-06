@@ -1382,6 +1382,7 @@ async function leaveGym() {
   if (!gym) return;
   try {
     await api(`/api/gyms/${gym.id}/leave`, { method: "POST" });
+    state.assignedRoutines = state.assignedRoutines.filter((routine) => routine.gymId !== gym.id);
     await loadGyms();
     state.gymMembers = emptyMembers();
     openProfile();
