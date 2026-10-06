@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v16-rest-timer";
+const CACHE_VERSION = "setta-shell-v17-password-recovery";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/exercises.json", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {
