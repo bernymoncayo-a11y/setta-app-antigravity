@@ -791,6 +791,7 @@ async function handleGyms(request, env, url, user) {
   const section = match[2];
   const itemId = match[3] ? Number(match[3]) : null;
 
+  if (section === "dashboard" && itemId === null && method === "GET") return gymDashboard(env, user.id, gymId);
   if (section === "members" && itemId === null && method === "GET") return listGymMembers(env, user.id, gymId, url.searchParams);
   if (section === "members" && itemId !== null && method === "PATCH") return changeGymRole(request, env, user.id, gymId, itemId);
   if (section === "leave" && itemId === null && method === "POST") return leaveGym(env, user.id, gymId);
@@ -941,24 +942,121 @@ async function rotateGymInvite(env, userId, gymId) {
   return json({ error: "No se pudo generar un código nuevo." }, 409);
 }
 
+// One row per active member with what the panel needs: last session, days
+// trained this week and the weekly goal from their profile. Never the sessions.
+// Bound parameters: ?1 gym, ?2 today, ?3 week start, ?4 week end.
+const GYM_ROSTER = `
+  SELECT gm.user_id, gm.role, gm.joined_at, u.display_name,
+    COALESCE(tp.days_per_week, 3) AS goal,
+    (SELECT MAX(w.workout_date) FROM workouts w WHERE w.user_id = gm.user_id AND w.workout_date <= ?2) AS last_date,
+    (SELECT COUNT(DISTINCT w.workout_date) FROM workouts w WHERE w.user_id = gm.user_id AND w.workout_date BETWEEN ?3 AND ?4) AS week_days,
+    (SELECT COUNT(*) FROM workouts w WHERE w.user_id = gm.user_id AND w.workout_date BETWEEN ?3 AND ?4) AS week_sessions
+  FROM gym_members gm
+  JOIN users u ON u.id = gm.user_id
+  LEFT JOIN training_profiles tp ON tp.user_id = gm.user_id
+  WHERE gm.gym_id = ?1 AND gm.status = 'active'`;
+// A member is at risk after RISK_DAYS without a session; someone who never
+// logged one counts from the day they joined. ?5 is the cut-off date.
+const RISK_DAYS = 10;
+const AT_RISK = "COALESCE(last_date, date(joined_at)) <= ?5";
+const RECORD_LOOKBACK_DAYS = 365;
+
+// The gym's week runs Monday to Sunday in Ecuador, like the app.
+function gymCalendar(now = Date.now()) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Guayaquil" }).format(new Date(now));
+  const noon = Date.parse(`${today}T12:00:00Z`);
+  const weekday = (new Date(noon).getUTCDay() + 6) % 7;
+  const shift = (days) => new Date(noon + days * 86_400_000).toISOString().slice(0, 10);
+  return { today, weekStart: shift(-weekday), weekEnd: shift(6 - weekday), riskDate: shift(-RISK_DAYS), lookback: shift(-RECORD_LOOKBACK_DAYS) };
+}
+
+async function gymDashboard(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const calendar = gymCalendar();
+  const { today, weekStart, weekEnd, riskDate, lookback } = calendar;
+
+  const summary = await env.SETTA_DB.prepare(
+    `SELECT COUNT(*) AS members,
+       COALESCE(SUM(week_days > 0), 0) AS trained,
+       COALESCE(SUM(week_days >= goal), 0) AS met_goal,
+       COALESCE(SUM(${AT_RISK}), 0) AS at_risk,
+       COALESCE(SUM(week_sessions), 0) AS sessions
+     FROM (${GYM_ROSTER} AND gm.role = 'member')`,
+  ).bind(gymId, today, weekStart, weekEnd, riskDate).first();
+
+  // Best estimated 1RM of each exercise this week against the best of the
+  // previous year, only for members who trained this week. Same formula as
+  // estimate1rm() in public/app.js.
+  const records = await env.SETTA_DB.prepare(
+    `WITH active AS (
+       SELECT DISTINCT w.user_id FROM gym_members gm
+       JOIN workouts w ON w.user_id = gm.user_id
+       WHERE gm.gym_id = ?1 AND gm.status = 'active' AND gm.role = 'member' AND w.workout_date BETWEEN ?2 AND ?3
+     ),
+     best AS (
+       SELECT w.user_id,
+         COALESCE(ws.exercise_slug, 'name:' || lower(trim(ws.exercise))) AS exercise_key,
+         w.workout_date >= ?2 AS this_week,
+         MAX(CASE WHEN ws.reps <= 1 THEN ws.weight ELSE ws.weight * (1 + MIN(ws.reps, 12) / 30.0) END) AS best,
+         MAX(ws.exercise) AS exercise
+       FROM active a
+       JOIN workouts w ON w.user_id = a.user_id
+       JOIN workout_sets ws ON ws.workout_id = w.id
+       WHERE ws.weight > 0 AND w.workout_date BETWEEN ?4 AND ?3
+       GROUP BY w.user_id, exercise_key, this_week
+     )
+     SELECT cur.user_id, u.display_name, cur.exercise_key, cur.exercise, cur.best, prev.best AS previous,
+       COUNT(*) OVER () AS total
+     FROM best cur
+     JOIN best prev ON prev.user_id = cur.user_id AND prev.exercise_key = cur.exercise_key AND prev.this_week = 0
+     JOIN users u ON u.id = cur.user_id
+     WHERE cur.this_week = 1 AND cur.best > prev.best
+     ORDER BY (cur.best - prev.best) / prev.best DESC, cur.user_id
+     LIMIT 10`,
+  ).bind(gymId, weekStart, weekEnd, lookback).all();
+
+  return json({
+    week: { today, start: weekStart, end: weekEnd, riskDays: RISK_DAYS },
+    summary: {
+      members: summary.members,
+      trainedThisWeek: summary.trained,
+      metGoal: summary.met_goal,
+      atRisk: summary.at_risk,
+      sessionsThisWeek: summary.sessions,
+    },
+    records: records.results.map((row) => ({
+      userId: row.user_id,
+      displayName: row.display_name,
+      exercise: exerciseNameBySlug.get(row.exercise_key) || row.exercise,
+      best: Math.round(row.best * 10) / 10,
+      previous: Math.round(row.previous * 10) / 10,
+    })),
+    recordCount: records.results[0]?.total || 0,
+  });
+}
+
 async function listGymMembers(env, userId, gymId, params) {
   const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
   if (access instanceof Response) return access;
   const { limit, offset } = pageParams(params);
-  const filter = params.get("filter") === "staff" ? "AND gm.role IN ('owner', 'coach')" : "";
+  const { today, weekStart, weekEnd, riskDate } = gymCalendar();
+  const filter = params.get("filter");
+  // Members at risk: the longest absent first. Everyone else: by name.
+  const where = filter === "risk" ? "WHERE role = 'member' AND at_risk" : filter === "staff" ? "WHERE role IN ('owner', 'coach')" : "";
+  const order = filter === "risk" ? "COALESCE(last_date, date(joined_at)), user_id" : "display_name COLLATE NOCASE, user_id";
   const rows = await env.SETTA_DB.prepare(
-    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name
-     FROM gym_members gm
-     JOIN users u ON u.id = gm.user_id
-     WHERE gm.gym_id = ? AND gm.status = 'active' ${filter}
-     ORDER BY u.display_name COLLATE NOCASE, gm.user_id
-     LIMIT ? OFFSET ?`,
-  ).bind(gymId, limit + 1, offset).all();
+    `SELECT * FROM (SELECT *, ${AT_RISK} AS at_risk FROM (${GYM_ROSTER})) ${where} ORDER BY ${order} LIMIT ?6 OFFSET ?7`,
+  ).bind(gymId, today, weekStart, weekEnd, riskDate, limit + 1, offset).all();
   const members = rows.results.slice(0, limit).map((row) => ({
     userId: row.user_id,
     displayName: row.display_name,
     role: row.role,
     joinedAt: row.joined_at,
+    lastWorkoutDate: row.last_date,
+    weekDays: row.week_days,
+    weekGoal: row.goal,
+    atRisk: row.role === "member" && Boolean(row.at_risk),
   }));
   return json({ members, nextOffset: rows.results.length > limit ? offset + limit : null });
 }
@@ -1134,8 +1232,10 @@ function serializeWorkout(row, sets) {
 // no slug stored and are matched by name when they are read.
 const exerciseSlugs = new Set();
 const exerciseSlugByKey = new Map();
+const exerciseNameBySlug = new Map();
 for (const item of exerciseCatalog) {
   exerciseSlugs.add(item.slug);
+  exerciseNameBySlug.set(item.slug, item.name);
   for (const label of [item.name, ...item.aliases]) {
     const key = exerciseKey(label);
     if (key && !exerciseSlugByKey.has(key)) exerciseSlugByKey.set(key, item.slug);

@@ -49,8 +49,9 @@ async function account(name) {
 }
 
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Guayaquil" }).format(new Date());
-const workout = (name, weight) => ({
-  name, workoutDate: today, durationMinutes: 45, saveToken: `${name}-${RUN}-${randomBytes(4).toString("hex")}`,
+const daysAgo = (days) => new Date(Date.parse(`${today}T12:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+const workout = (name, weight, workoutDate = today) => ({
+  name, workoutDate, durationMinutes: 45, saveToken: `${name}-${RUN}-${randomBytes(4).toString("hex")}`,
   sets: [{ exercise: "Press banca", exerciseSlug: "press-banca", muscleGroup: "Pecho", weight, reps: 8, rir: 2 }],
 });
 
@@ -110,6 +111,26 @@ try {
   const anaWorkouts = await ana.call("/api/workouts");
   expect("el dueño no recibe sesiones de socios en /api/workouts", anaWorkouts.data.workouts?.length === 0);
   expect("nadie borra la sesión de un socio", (await ana.call(`/api/workouts?id=${saved.data.workout.id}`, "DELETE")).status === 404);
+
+  // Panel: aggregated, only this gym's members, only staff.
+  await bruno.call("/api/workouts", "POST", workout("Pecho Bruno", 55, daysAgo(20)));
+  await felix.call("/api/workouts", "POST", workout("Pecho Felix", 40, daysAgo(15)));
+  await dario.call("/api/workouts", "POST", workout("Pecho Dario", 50, daysAgo(20)));
+  const panel = await ana.call(`/api/gyms/${gym1.id}/dashboard`);
+  const summary = panel.data.summary || {};
+  expect("panel: cuenta solo a los socios del gimnasio", summary.members === 2 && summary.sessionsThisWeek === 1, JSON.stringify(summary));
+  expect("panel: quién entrenó y quién está en riesgo", summary.trainedThisWeek === 1 && summary.atRisk === 1, JSON.stringify(summary));
+  expect("panel: récord de la semana de un socio", panel.data.records?.length === 1 && panel.data.records[0].userId === bruno.id && panel.data.records[0].exercise === "Press de banca con barra", JSON.stringify(panel.data.records));
+  const panel2 = await carla.call(`/api/gyms/${gym2.id}/dashboard`);
+  expect("panel del otro gimnasio: no mezcla socios", panel2.data.summary?.members === 1 && panel2.data.records?.length === 1 && panel2.data.records[0].userId === dario.id, JSON.stringify(panel2.data.summary));
+  expect("panel: la entrenadora lo ve", (await elena.call(`/api/gyms/${gym1.id}/dashboard`)).status === 200);
+  expect("panel: un socio no lo ve", (await bruno.call(`/api/gyms/${gym1.id}/dashboard`)).status === 403);
+  expect("panel: el dueño de otro gimnasio no lo ve", (await carla.call(`/api/gyms/${gym1.id}/dashboard`)).status === 404);
+  const risk = await ana.call(`/api/gyms/${gym1.id}/members?filter=risk`);
+  expect("socios en riesgo: solo quien lleva 10 días o más", JSON.stringify(risk.data.members?.map((member) => member.userId)) === JSON.stringify([felix.id]), JSON.stringify(risk.data.members));
+  const row = (await ana.call(`/api/gyms/${gym1.id}/members`)).data.members.find((member) => member.userId === bruno.id);
+  expect("fila del socio: última sesión y semana contra su meta", row.lastWorkoutDate === today && row.weekDays === 1 && row.weekGoal === 3 && row.atRisk === false, JSON.stringify(row));
+  expect("fila del socio: sin series, notas ni molestias", Object.keys(row).every((key) => ["userId", "displayName", "role", "joinedAt", "lastWorkoutDate", "weekDays", "weekGoal", "atRisk"].includes(key)), Object.keys(row).join(","));
 
   // Invite code rotation and leaving.
   expect("una entrenadora no renueva el código", (await elena.call(`/api/gyms/${gym1.id}/invite`, "POST")).status === 403);

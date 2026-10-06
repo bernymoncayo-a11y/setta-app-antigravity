@@ -63,7 +63,8 @@ const state = {
   gymInvite: { code: normalizeInviteCode(new URLSearchParams(location.search).get("gym")), preview: null },
   gymForm: { code: "", name: "" },
   gymMembers: { key: null, items: [], nextOffset: 0, loading: false, error: false },
-  gymFilter: "all",
+  gymPanel: { key: null, data: null, loading: false, error: false, loadedAt: 0 },
+  gymFilter: "risk",
   gymMemberId: null,
   gymRoleDraft: null,
   gymLeaveId: null,
@@ -1130,6 +1131,7 @@ function workoutRow(workout) {
 // Gyms. The panel and the member list come from aggregated, paginated API
 // routes; a member's own workouts never leave /api/workouts.
 const ROLE_LABELS = { owner: "Dueño", coach: "Entrenador", member: "Socio" };
+const RISK_DAYS = 10; // keep in sync with RISK_DAYS in src/worker.js
 const ROLE_CHOICES = [
   ["owner", "Ve el panel, cambia roles, renueva el código y edita la marca."],
   ["coach", "Ve el panel, invita socios y asigna rutinas."],
@@ -1155,6 +1157,32 @@ function emptyMembers() {
   return { key: null, items: [], nextOffset: 0, loading: false, error: false };
 }
 
+function emptyPanel() {
+  return { key: null, data: null, loading: false, error: false, loadedAt: 0 };
+}
+
+// Coming back to the tab after a minute reloads the panel and the list.
+function refreshGymIfStale() {
+  if (Date.now() - state.gymPanel.loadedAt < 60_000) return;
+  state.gymPanel = emptyPanel();
+  state.gymMembers = emptyMembers();
+}
+
+async function loadGymPanel() {
+  const gym = activeGym();
+  if (!isStaff(gym) || state.gymPanel.loading) return;
+  const key = gym.id;
+  state.gymPanel = { ...emptyPanel(), key, loading: true };
+  try {
+    const data = await api(`/api/gyms/${gym.id}/dashboard`);
+    if (state.gymPanel.key !== key) return;
+    state.gymPanel = { key, data, loading: false, error: false, loadedAt: Date.now() };
+  } catch {
+    if (state.gymPanel.key === key) state.gymPanel = { ...state.gymPanel, loading: false, error: true };
+  }
+  render();
+}
+
 async function loadGyms() {
   try {
     state.gyms = (await api("/api/gyms")).gyms || [];
@@ -1169,6 +1197,7 @@ async function loadGyms() {
 function selectGym(id) {
   state.gymId = id;
   state.gymMembers = emptyMembers();
+  state.gymPanel = emptyPanel();
   try { localStorage.setItem(gymStorageKey(), String(id)); } catch {}
 }
 
@@ -1317,7 +1346,8 @@ async function saveGymRole() {
     state.modal = null;
     toast(`${member.displayName} ahora es ${ROLE_LABELS[role].toLowerCase()}.`);
     if (member.userId === state.user.id) await loadGyms();
-    if (state.gymFilter === "staff") state.gymMembers = emptyMembers();
+    if (state.gymFilter !== "all") state.gymMembers = emptyMembers();
+    state.gymPanel = emptyPanel();
     render();
   } catch (error) {
     toast(error.message, "error");
@@ -1327,13 +1357,46 @@ async function saveGymRole() {
 function renderGym() {
   const gym = activeGym();
   const staffGyms = state.gyms.filter(isStaff);
+  if (state.gymPanel.key !== gym.id && !state.gymPanel.loading) queueMicrotask(loadGymPanel);
   if (state.gymMembers.key !== `${gym.id}:${state.gymFilter}` && !state.gymMembers.loading) queueMicrotask(() => loadGymMembers());
+  const panel = state.gymPanel.key === gym.id ? state.gymPanel.data : null;
+  // A gym nobody has joined yet starts with its invite.
+  const empty = panel && !panel.summary.members;
   return `
-    <div class="page-head"><div><p class="section-label">GIMNASIO · ${ROLE_LABELS[gym.role].toUpperCase()}</p><h1 class="page-title">${escapeHtml(gym.name)}</h1><p class="muted">Invita a tus socios y organiza a tu equipo.</p></div></div>
+    <div class="page-head"><div><p class="section-label">GIMNASIO · ${ROLE_LABELS[gym.role].toUpperCase()}</p><h1 class="page-title">${escapeHtml(gym.name)}</h1><p class="muted">Quién entrena, quién se está alejando y qué récords hubo esta semana.</p></div></div>
     ${staffGyms.length > 1 ? `<div class="routine-switcher gym-switcher" role="tablist" aria-label="Elegir gimnasio">${staffGyms.map((item) => `<button role="tab" aria-selected="${item.id === gym.id}" class="${item.id === gym.id ? "active" : ""}" data-action="gym-select" data-gym-id="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div>` : ""}
-    ${renderInviteCard(gym)}
+    ${empty ? renderInviteCard(gym) : ""}
+    ${renderGymStats(panel)}
     ${renderMembersCard(gym)}
+    ${renderGymRecords(panel)}
+    ${empty ? "" : renderInviteCard(gym)}
   `;
+}
+
+function renderGymStats(panel) {
+  const summary = panel?.summary;
+  const value = (number) => (summary ? formatNumber(number) : "—");
+  const share = summary?.members ? `${Math.round((summary.trainedThisWeek / summary.members) * 100)} % de los socios` : "";
+  return `<section class="card gym-stats-card">
+    <p class="section-label">ESTA SEMANA</p><h2>Adherencia del gimnasio</h2>
+    <div class="gym-stats">
+      <div><small>SOCIOS</small><strong>${value(summary?.members)}</strong><span>con la cuenta activa</span></div>
+      <div><small>ENTRENARON</small><strong>${value(summary?.trainedThisWeek)}</strong><span>${share || "esta semana"}</span></div>
+      <div><small>CUMPLEN SU META</small><strong>${value(summary?.metGoal)}</strong><span>${summary ? `${formatNumber(summary.sessionsThisWeek)} ${summary.sessionsThisWeek === 1 ? "sesión" : "sesiones"} en total` : "días por semana"}</span></div>
+      <div class="${summary?.atRisk ? "is-risk" : ""}"><small>EN RIESGO</small><strong>${value(summary?.atRisk)}</strong><span>${RISK_DAYS} días o más sin registrar</span></div>
+    </div>
+    ${state.gymPanel.error ? '<div class="notice warning list-status">No se pudo cargar el panel. <button class="inline-link" data-action="gym-panel-retry">Reintentar</button></div>' : ""}
+  </section>`;
+}
+
+function renderGymRecords(panel) {
+  const records = panel?.records || [];
+  const count = panel?.recordCount || 0;
+  return `<section class="card gym-records-card">
+    <p class="section-label">RÉCORDS DE LA SEMANA</p><h2>${count ? `${count} ${count === 1 ? "récord nuevo" : "récords nuevos"}` : "Récords nuevos"}</h2>
+    <div class="list record-list">${records.length ? records.map((record, index) => `<article class="list-item record-row" data-key="record:${index}:${record.userId}"><div><strong>${escapeHtml(record.displayName)}</strong><small>${escapeHtml(record.exercise)}</small></div><div class="record-value"><strong>${formatNumber(record.best)} kg</strong><small>+${formatNumber(Math.round(((record.best - record.previous) / record.previous) * 1000) / 10)} %</small></div></article>`).join("") : panel ? emptyState("Aún no hay récords esta semana.") : '<p class="muted list-status">Cargando…</p>'}</div>
+    <p class="chart-note">${count > records.length ? "Se muestran los 10 que más mejoraron. " : ""}1RM estimado con la mejor serie de la semana frente a la mejor del año anterior.</p>
+  </section>`;
 }
 
 function renderInviteCard(gym) {
@@ -1355,20 +1418,35 @@ function renderInviteCard(gym) {
 
 function renderMembersCard(gym) {
   const list = state.gymMembers;
-  const filters = [["all", "Todos"], ["staff", "Equipo"]];
+  const filters = [["risk", "En riesgo"], ["all", "Todos"], ["staff", "Equipo"]];
+  const emptyText = state.gymFilter === "risk" ? `Nadie lleva ${RISK_DAYS} días o más sin registrar.` : "Aún no se ha unido nadie. Comparte el código de invitación.";
   const rows = list.items.map((member) => memberRow(member, gym)).join("");
   return `<section class="card members-card">
     <p class="section-label">PERSONAS</p><h2>Socios y equipo</h2>
     <div class="routine-switcher" role="tablist" aria-label="Filtrar personas">${filters.map(([value, label]) => `<button role="tab" aria-selected="${state.gymFilter === value}" class="${state.gymFilter === value ? "active" : ""}" data-action="gym-filter" data-filter="${value}">${label}</button>`).join("")}</div>
-    <div class="list member-list" data-key="members:${list.key}">${rows || (list.loading || !list.key ? '<p class="muted list-status">Cargando…</p>' : list.error ? "" : emptyState("Aún no se ha unido nadie. Comparte el código de invitación."))}</div>
+    <div class="list member-list" data-key="members:${list.key}">${rows || (list.loading || !list.key ? '<p class="muted list-status">Cargando…</p>' : list.error ? "" : emptyState(emptyText))}</div>
     ${list.error ? `<div class="notice warning list-status">No se pudo cargar la lista. <button class="inline-link" data-action="gym-members-retry">Reintentar</button></div>` : ""}
     ${list.items.length && list.nextOffset !== null ? `<button class="btn ghost full" data-action="gym-members-more" ${list.loading ? "disabled" : ""}>${list.loading ? "Cargando…" : "Cargar más"}</button>` : ""}
   </section>`;
 }
 
+function lastSessionText(date) {
+  if (!date) return "Sin sesiones aún";
+  const days = daysSince(date);
+  return days <= 0 ? "Entrenó hoy" : days === 1 ? "Última sesión ayer" : `Última sesión hace ${days} días`;
+}
+
 function memberRow(member, gym) {
   const self = member.userId === state.user.id;
-  return `<article class="list-item member-row" data-key="member:${member.userId}"><div><strong>${escapeHtml(member.displayName)}${self ? " · tú" : ""}</strong><small>${ROLE_LABELS[member.role]} · desde ${formatDate(String(member.joinedAt).slice(0, 10))}</small></div>${gym.role === "owner" ? `<button class="btn ghost" data-action="gym-member-role" data-user-id="${member.userId}" aria-label="Cambiar el rol de ${escapeHtml(member.displayName)}">${icon("pencil")}Rol</button>` : `<span class="pill">${ROLE_LABELS[member.role]}</span>`}</article>`;
+  const status = member.atRisk
+    ? '<span class="pill risk">En riesgo</span>'
+    : member.role !== "member" ? `<span class="pill quiet">${ROLE_LABELS[member.role]}</span>`
+    : member.weekDays >= member.weekGoal ? '<span class="pill">Meta cumplida</span>' : "";
+  const inner = `<div class="member-main"><strong>${escapeHtml(member.displayName)}${self ? " · tú" : ""}</strong><small>${lastSessionText(member.lastWorkoutDate)} · ${member.weekDays} de ${member.weekGoal} días esta semana</small><i class="week-meter" aria-hidden="true"><b data-style="width:${Math.min(100, (member.weekDays / member.weekGoal) * 100)}%"></b></i></div>${status}`;
+  // The owner opens a person to change their role.
+  return gym.role === "owner"
+    ? `<button type="button" class="list-item member-row" data-key="member:${member.userId}" data-action="gym-member-role" data-user-id="${member.userId}" aria-label="${escapeHtml(member.displayName)}, ${ROLE_LABELS[member.role].toLowerCase()}. Cambiar rol">${inner}${icon("chevron-right")}</button>`
+    : `<article class="list-item member-row" data-key="member:${member.userId}">${inner}</article>`;
 }
 
 function renderProfileGyms() {
@@ -1416,7 +1494,7 @@ function renderGymRoleModal() {
   return `<div class="modal-backdrop" data-key="backdrop:gym-role" data-exit data-dismiss><section class="modal gym-modal" role="dialog" aria-modal="true" aria-label="Cambiar rol">
     <span class="sheet-grabber" aria-hidden="true"></span>
     ${sheetHead(`ROL EN ${activeGym().name.toUpperCase()}`, member.displayName)}
-    <div class="modal-body role-choices">${ROLE_CHOICES.map(([value, text]) => `<button type="button" class="profile-choice ${state.gymRoleDraft === value ? "active" : ""}" data-action="gym-role-pick" data-role="${value}" aria-pressed="${state.gymRoleDraft === value}">${ROLE_LABELS[value]}<small>${text}</small></button>`).join("")}</div>
+    <div class="modal-body role-choices"><p class="muted">${lastSessionText(member.lastWorkoutDate)} · en el gimnasio desde ${formatDate(String(member.joinedAt).slice(0, 10))}.</p>${ROLE_CHOICES.map(([value, text]) => `<button type="button" class="profile-choice ${state.gymRoleDraft === value ? "active" : ""}" data-action="gym-role-pick" data-role="${value}" aria-pressed="${state.gymRoleDraft === value}">${ROLE_LABELS[value]}<small>${text}</small></button>`).join("")}</div>
     <footer class="modal-foot confirm-foot"><button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="gym-role-save" ${state.gymRoleDraft === member.role ? "disabled" : ""}>Guardar rol</button></footer>
   </section></div>`;
 }
@@ -1981,6 +2059,7 @@ function handleAction(element) {
   if (action === "gym-filter") { state.gymFilter = element.dataset.filter; state.gymMembers = emptyMembers(); render(); }
   if (action === "gym-members-more") loadGymMembers(true);
   if (action === "gym-members-retry") { state.gymMembers = emptyMembers(); render(); }
+  if (action === "gym-panel-retry") { state.gymPanel = emptyPanel(); render(); }
   if (action === "gym-member-role") {
     const member = state.gymMembers.items.find((item) => item.userId === Number(element.dataset.userId));
     if (member) { state.gymMemberId = member.userId; state.gymRoleDraft = member.role; state.modal = "gym-member"; render(); }
@@ -1995,7 +2074,7 @@ function handleAction(element) {
   if (action === "calendar-back") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
   if (action === "agenda-select-day") { state.calendarSelectedDate = element.dataset.date; render(); }
   if (action === "calendar-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = element.dataset.id; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
-  if (action === "tab") { state.tab = element.dataset.tab; if (state.tab === "progress") state.progressSessionId = null; render(); }
+  if (action === "tab") { state.tab = element.dataset.tab; if (state.tab === "progress") state.progressSessionId = null; if (state.tab === "gym") refreshGymIfStale(); render(); }
   if (action === "select-rir-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = null; render(); }
   if (action === "progress-latest") { state.progressSessionId = null; render(); }
   if (action === "new-workout") startNewWorkout();
@@ -2107,6 +2186,7 @@ async function logout() {
   state.gyms = [];
   state.gymId = null;
   state.gymMembers = emptyMembers();
+  state.gymPanel = emptyPanel();
   state.modal = null;
   state.authMode = "login";
   state.train = emptyTrain();

@@ -1,5 +1,5 @@
 // Check in a headless browser at a phone viewport: joining a gym from an invite
-// link, the owner's gym tab (QR, people, roles). SETTA_SCREENSHOTS=<dir> saves
+// link, the owner's gym tab (panel, people at risk, records, QR, roles). SETTA_SCREENSHOTS=<dir> saves
 // a capture of each screen.
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -120,6 +120,13 @@ try {
   expect("el socio no tiene la pestaña Gimnasio", joined.tabs === 4, joined.tabs);
   expect("el perfil muestra su gimnasio y su rol", joined.profileGym?.includes(gym.name) && joined.profileGym.includes("Socio"), joined.profileGym);
   await shot("03-perfil-socio");
+  // Two sessions: a lighter one three weeks ago and a heavier one today, a record.
+  await evaluate(`
+    const day = (offset) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Guayaquil" }).format(new Date(Date.now() - offset * 86400000));
+    for (const [offset, weight] of [[21, 70], [0, 75]]) {
+      await fetch("/api/workouts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Pecho", workoutDate: day(offset), durationMinutes: 50, saveToken: "gymui-" + offset + "-" + Math.random(), sets: [{ exercise: "Press banca", muscleGroup: "Pecho", weight, reps: 8, rir: 2 }] }) });
+    }
+  `);
 
   // 3. The owner's gym tab.
   await evaluate(`await fetch("/api/auth/logout", { method: "POST" }); await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ email: owner.email, password: owner.password })}) });`);
@@ -129,20 +136,31 @@ try {
     document.querySelector(".mobile-nav [data-tab=gym]").click();
     await sleep(1200);
     out.title = text(".page-title");
+    out.stats = [...document.querySelectorAll(".gym-stats strong")].map((node) => node.textContent);
+    out.riskEmpty = text(".member-list .empty");
+    out.records = [...document.querySelectorAll(".record-row")].map((row) => row.textContent.replace(/\\s+/g, " ").trim());
     out.qr = document.querySelector(".invite-qr svg path")?.getAttribute("d").length || 0;
     out.code = text(".invite-code");
+    document.querySelector("[data-action=gym-filter][data-filter=all]").click();
+    await sleep(1000);
     out.members = [...document.querySelectorAll(".member-row strong")].map((node) => node.textContent);
+    out.memberLine = [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)}))?.querySelector("small").textContent;
     out.overflow = document.documentElement.scrollWidth > innerWidth;
+    window.scrollTo(0, 0);
     return JSON.stringify(out);
   `));
   expect("el dueño tiene la pestaña Gimnasio", panel.tabs.at(-1) === "Gimnasio" && panel.tabs.length === 5, panel.tabs.join(", "));
+  expect("panel: socios, entrenaron, meta y riesgo", JSON.stringify(panel.stats) === JSON.stringify(["1", "1", "0", "0"]), panel.stats.join(" | "));
+  expect("panel: nadie en riesgo", /Nadie lleva 10 días/.test(panel.riskEmpty || ""), panel.riskEmpty);
+  expect("panel: récord de la semana del socio", panel.records.length === 1 && panel.records[0].includes(member.displayName) && panel.records[0].includes("Press de banca con barra"), panel.records.join(" | "));
+  expect("fila del socio: última sesión y semana", panel.memberLine === "Entrenó hoy · 1 de 4 días esta semana", panel.memberLine);
   expect("QR y código de invitación", panel.qr > 500 && panel.code?.replace(" ", "") === gym.inviteCode, `${panel.code} · ${panel.qr}`);
   expect("la lista incluye al socio nuevo", panel.members.includes(member.displayName), panel.members.join(", "));
   expect("sin desborde horizontal", !panel.overflow);
   await shot("04-gimnasio-dueno");
 
   const role = JSON.parse(await evaluate(`
-    [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)})).querySelector("[data-action=gym-member-role]").click();
+    [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)})).click();
     await sleep(500);
     const out = { sheet: text(".gym-modal h2"), disabled: document.querySelector("[data-action=gym-role-save]").disabled };
     document.querySelector("[data-action=gym-role-pick][data-role=coach]").click();
@@ -153,7 +171,8 @@ try {
   const saved = JSON.parse(await evaluate(`
     document.querySelector("[data-action=gym-role-save]").click();
     await sleep(1200);
-    const out = { toast: text("#toast"), row: [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)}))?.textContent };
+    await sleep(600);
+    const out = { toast: text("#toast"), row: [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)}))?.textContent, stats: [...document.querySelectorAll(".gym-stats strong")].map((node) => node.textContent) };
     document.querySelector("[data-action=gym-filter][data-filter=staff]").click();
     await sleep(1000);
     out.staff = [...document.querySelectorAll(".member-row strong")].map((node) => node.textContent);
@@ -162,6 +181,7 @@ try {
   `));
   expect("la hoja de rol empieza sin cambios", role.sheet === member.displayName && role.disabled);
   expect("el dueño nombra entrenador al socio", /ahora es entrenador/.test(saved.toast) && saved.row?.includes("Entrenador"), saved.toast);
+  expect("el panel se recalcula: un entrenador ya no cuenta como socio", saved.stats[0] === "0", saved.stats.join(" | "));
   expect("el filtro Equipo muestra dueño y entrenador", saved.staff.length === 2 && saved.staff.includes(member.displayName), saved.staff.join(", "));
   const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));
   expect("sin pantalla de error ni errores en consola", !saved.fatal && errors.length === 0, errors.join(" || "));
