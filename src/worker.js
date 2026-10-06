@@ -562,8 +562,8 @@ async function putTrainingProfile(request, env, userId) {
     `INSERT INTO training_profiles (
       user_id, age, weight_kg, height_cm, has_trained_before, training_months,
       rir_familiarity, primary_goal, days_per_week, session_minutes, equipment,
-      sleep_hours, has_limitations, limitations_note, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      sleep_hours, has_limitations, limitations_note, weight_unit, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(user_id) DO UPDATE SET
       age = excluded.age,
       weight_kg = excluded.weight_kg,
@@ -578,6 +578,7 @@ async function putTrainingProfile(request, env, userId) {
       sleep_hours = excluded.sleep_hours,
       has_limitations = excluded.has_limitations,
       limitations_note = excluded.limitations_note,
+      weight_unit = excluded.weight_unit,
       updated_at = CURRENT_TIMESTAMP`,
   ).bind(
     userId,
@@ -594,6 +595,7 @@ async function putTrainingProfile(request, env, userId) {
     profile.sleepHours,
     boolInt(profile.hasLimitations),
     profile.limitationsNote,
+    profile.weightUnit,
   ).run();
 
   return getTrainingProfile(env, userId);
@@ -1338,6 +1340,7 @@ function validateProfile(body) {
     sleepHours: Number(body.sleepHours),
     hasLimitations: Boolean(body.hasLimitations),
     limitationsNote: String(body.limitationsNote || "").trim().slice(0, 300),
+    weightUnit: String(body.weightUnit || "kg"),
   };
 
   if (!Number.isInteger(profile.age) || profile.age < 13 || profile.age > 90) profile.error = "Edad inválida.";
@@ -1349,6 +1352,7 @@ function validateProfile(body) {
   else if (!["new", "basic", "confident"].includes(profile.rirFamiliarity)) profile.error = "Nivel de RIR inválido.";
   else if (!["strength", "hypertrophy", "recomposition", "general"].includes(profile.primaryGoal)) profile.error = "Objetivo inválido.";
   else if (!["commercial_gym", "home_gym", "bodyweight"].includes(profile.equipment)) profile.error = "Equipamiento inválido.";
+  else if (!["kg", "lb"].includes(profile.weightUnit)) profile.error = "Unidad de peso inválida.";
   return profile;
 }
 
@@ -1398,6 +1402,7 @@ function serializeProfile(row) {
     sleepHours: row.sleep_hours,
     hasLimitations: Boolean(row.has_limitations),
     limitationsNote: row.limitations_note,
+    weightUnit: row.weight_unit || "kg",
     navigationTutorialCompletedAt: row.navigation_tutorial_completed_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
