@@ -54,7 +54,7 @@ async function handleApi(request, env, url) {
 
   // The invite link is opened before signing in, so it can name the gym.
   if (request.method === "GET" && url.pathname === "/api/gyms/invite") {
-    return previewGymInvite(env, url.searchParams.get("code"));
+    return previewGymInvite(request, env, url.searchParams.get("code"));
   }
 
   const user = await requireUser(request, env);
@@ -106,6 +106,13 @@ function secureAssetResponse(response) {
 }
 
 async function register(request, env) {
+  // Every sign-up counts, so one network cannot mass-create accounts or test
+  // which emails already have one.
+  const limits = await rateSubjects(request, { "register-ip": "ip" });
+  const blocked = await rateLimited(env, limits);
+  if (blocked) return blocked;
+  await countAttempt(env, limits);
+
   const body = await readJson(request);
   const email = normalizeEmail(body.email);
   const displayName = String(body.displayName || "").trim();
@@ -138,20 +145,28 @@ async function login(request, env) {
   const body = await readJson(request);
   const email = normalizeEmail(body.email);
   const password = String(body.password || "");
+  // Only failures count: per email against guessing one password, and per IP
+  // against trying many emails.
+  const limits = await rateSubjects(request, { "login-email": email ? `email:${email}` : null, "login-ip": "ip" });
+  const blocked = await rateLimited(env, limits);
+  if (blocked) return blocked;
   const user = await env.SETTA_DB.prepare(
     `SELECT id, email, display_name, password_hash, password_salt, created_at
      FROM users WHERE email = ? COLLATE NOCASE`,
   ).bind(email).first();
 
   if (!user?.password_hash || !user?.password_salt) {
+    await countAttempt(env, limits);
     return json({ error: "Correo o contraseña incorrectos." }, 401);
   }
 
   const validPassword = await verifyPassword(password, user.password_salt, user.password_hash);
   if (!validPassword) {
+    await countAttempt(env, limits);
     return json({ error: "Correo o contraseña incorrectos." }, 401);
   }
 
+  await clearAttempts(env, limits.filter(([rule]) => rule === "login-email"));
   const response = json({ user: publicUser(user) });
   return issueSession(response, env, user.id);
 }
@@ -167,6 +182,67 @@ async function logout(request, env) {
   const response = json({ ok: true });
   response.headers.append("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
   return response;
+}
+
+// Attempt limits. Each rule allows max hits per subject in a fixed window of
+// minutes; past that the route answers 429 until the window ends. Members of
+// a gym often share its Wi-Fi, so the per-IP rules leave room for a whole
+// class signing up at once.
+const RATE_LIMITS = {
+  "login-email": { max: 5, minutes: 15 },
+  "login-ip": { max: 50, minutes: 15 },
+  "register-ip": { max: 60, minutes: 60 },
+  "invite-ip": { max: 20, minutes: 15 },
+  "join-user": { max: 10, minutes: 15 },
+};
+
+// [rule, subject hash] pairs. "ip" stands for the caller's CF-Connecting-IP; a
+// rule without a value (no header, no email) is skipped.
+async function rateSubjects(request, rules) {
+  const pairs = [];
+  for (const [rule, value] of Object.entries(rules)) {
+    const subject = value === "ip" ? request.headers.get("CF-Connecting-IP") && `ip:${request.headers.get("CF-Connecting-IP")}` : value;
+    if (subject) pairs.push([rule, await sha256(`${rule}|${subject}`)]);
+  }
+  return pairs;
+}
+
+async function rateLimited(env, pairs) {
+  for (const [rule, subject] of pairs) {
+    const { max, minutes } = RATE_LIMITS[rule];
+    const row = await env.SETTA_DB.prepare(
+      `SELECT hits, CAST((julianday(window_start) - julianday('now')) * 86400 AS INTEGER) + ?3 AS retry_after
+       FROM rate_limits WHERE rule = ?1 AND subject = ?2 AND window_start > datetime('now', ?4)`,
+    ).bind(rule, subject, minutes * 60, `-${minutes} minutes`).first();
+    if (row && row.hits >= max) {
+      const wait = Math.max(1, row.retry_after);
+      const response = json({ error: `Demasiados intentos. Espera ${Math.ceil(wait / 60)} ${wait > 60 ? "minutos" : "minuto"} y vuelve a intentarlo.` }, 429);
+      response.headers.set("Retry-After", String(wait));
+      return response;
+    }
+  }
+  return null;
+}
+
+// A window that ended starts again with this attempt.
+async function countAttempt(env, pairs) {
+  for (const [rule, subject] of pairs) {
+    const window = `-${RATE_LIMITS[rule].minutes} minutes`;
+    await env.SETTA_DB.prepare(
+      `INSERT INTO rate_limits (rule, subject) VALUES (?1, ?2)
+       ON CONFLICT(rule, subject) DO UPDATE SET
+         hits = CASE WHEN rate_limits.window_start > datetime('now', ?3) THEN rate_limits.hits + 1 ELSE 1 END,
+         window_start = CASE WHEN rate_limits.window_start > datetime('now', ?3) THEN rate_limits.window_start ELSE CURRENT_TIMESTAMP END`,
+    ).bind(rule, subject, window).run();
+  }
+  // Now and then, forget windows that ended long ago.
+  if (Math.random() < 0.02) await env.SETTA_DB.prepare("DELETE FROM rate_limits WHERE window_start < datetime('now', '-1 day')").run();
+}
+
+async function clearAttempts(env, pairs) {
+  for (const [rule, subject] of pairs) {
+    await env.SETTA_DB.prepare("DELETE FROM rate_limits WHERE rule = ? AND subject = ?").bind(rule, subject).run();
+  }
 }
 
 function prepareSitesMigrationOptions(request) {
@@ -886,22 +962,34 @@ async function createGym(request, env, userId) {
   return json({ error: "No se pudo crear el gimnasio. Inténtalo de nuevo." }, 409);
 }
 
-async function previewGymInvite(env, rawCode) {
+// The invite code is the only barrier to a gym, so codes that miss count
+// against the caller.
+async function previewGymInvite(request, env, rawCode) {
+  const limits = await rateSubjects(request, { "invite-ip": "ip" });
+  const blocked = await rateLimited(env, limits);
+  if (blocked) return blocked;
   const code = normalizeInviteCode(rawCode);
-  if (!code) return json({ error: "El código de invitación no es válido." }, 400);
-  const gym = await env.SETTA_DB.prepare(
+  const gym = code && await env.SETTA_DB.prepare(
     "SELECT name, brand_color FROM gyms WHERE invite_code = ?",
   ).bind(code).first();
-  if (!gym) return json({ error: "No encontramos un gimnasio con ese código." }, 404);
+  if (!gym) {
+    await countAttempt(env, limits);
+    return code ? json({ error: "No encontramos un gimnasio con ese código." }, 404) : json({ error: "El código de invitación no es válido." }, 400);
+  }
   return json({ gym: { name: gym.name, brandColor: gym.brand_color } });
 }
 
 async function joinGym(request, env, userId) {
+  const limits = await rateSubjects(request, { "invite-ip": "ip", "join-user": `user:${userId}` });
+  const blocked = await rateLimited(env, limits);
+  if (blocked) return blocked;
   const body = await readJson(request);
   const code = normalizeInviteCode(body.code);
-  if (!code) return json({ error: "El código de invitación no es válido." }, 400);
-  const gym = await env.SETTA_DB.prepare("SELECT id FROM gyms WHERE invite_code = ?").bind(code).first();
-  if (!gym) return json({ error: "No encontramos un gimnasio con ese código." }, 404);
+  const gym = code && await env.SETTA_DB.prepare("SELECT id FROM gyms WHERE invite_code = ?").bind(code).first();
+  if (!gym) {
+    await countAttempt(env, limits);
+    return code ? json({ error: "No encontramos un gimnasio con ese código." }, 404) : json({ error: "El código de invitación no es válido." }, 400);
+  }
 
   // Joining again keeps the role of an active member; someone who left comes
   // back as a member.
