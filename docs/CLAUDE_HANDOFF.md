@@ -38,6 +38,12 @@ Cambios de comportamiento: «Guardar entrenamiento» aparece en cuanto se comple
 
 Los tokens están reflejados en el archivo de Figma «SETTA · Sistema de diseño». Verificado en Chromium con viewport de 390×844 (flujos completos, 12 pasos del tutorial, service worker y modo sin red); falta Safari y la PWA instalada en iPhone.
 
+## Catálogo, métricas y Coach (6 de octubre de 2026)
+
+Bernardo quiere vender SETTA a gimnasios de musculación independientes y tiene dos pilotos posibles en Quito (unos 3.000 y 6.000 usuarios al mes); el plan está en `docs/PRODUCT_ROADMAP.md`. Como primer paso, los ejercicios dejaron de ser solo texto libre: `public/exercises.json` es un catálogo de 106 ejercicios con alias y cada serie guarda `exercise_slug`. Sobre eso, Progreso muestra la fuerza por ejercicio y las series semanales por grupo muscular, guardar avisa de los récords y el Coach propone la carga de hoy con reglas explicables (`coachPlan()`), además de resumir qué atender en la semana (`coachInsights()`). El Coach con un modelo de lenguaje está diseñado y pendiente de una clave de API, un presupuesto y el texto de consentimiento.
+
+Verificado en Edge con viewport de teléfono; falta Safari y la PWA instalada. Las pantallas nuevas están en la página «Pantallas» del archivo de Figma.
+
 ## Decisiones y pendientes
 
 - La versión de Sites permanece como demo/respaldo. Hay código para preparar y reclamar una transferencia vinculada a la cuenta autenticada, pero verifica por usuario qué perfiles, sesiones y series llegaron antes de declarar la migración completa. Evita duplicados y compara conteos. No vuelques datos personales en el repositorio.

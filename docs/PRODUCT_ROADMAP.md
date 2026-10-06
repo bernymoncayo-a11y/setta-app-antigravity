@@ -1,6 +1,6 @@
 # Mercado y hoja de ruta de SETTA
 
-Actualizado: 5 de octubre de 2026. Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
+Actualizado: 6 de octubre de 2026. Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
 
 ## Objetivo
 
@@ -13,6 +13,43 @@ Vender SETTA como servicio a gimnasios independientes (no cadenas) en Latinoamé
 - **El argumento de venta es la retención, no las métricas.** La retención anual media del sector ronda el 66 %: uno de cada tres socios se va cada año. Un panel que le diga al dueño quién está dejando de entrenar vale más que cualquier gráfico.
 - **Faltan cimientos antes de vender.** Sin catálogo de ejercicios no hay métricas fiables; sin cuentas de gimnasio y entrenador no hay producto B2B; sin inglés, libras y recuperación de contraseña no hay Norteamérica.
 - **Ventajas reales de SETTA hoy:** registro guiado paso a paso, RIR y chequeo de recuperación explicados para principiantes, español nativo y PWA que se instala desde un enlace o un QR en recepción, sin tienda de apps.
+
+## Pilotos en Quito
+
+Hay dos gimnasios de musculación en Quito dispuestos a ofrecer SETTA: uno con unos 3.000 usuarios al mes y otro con unos 6.000. Eso cambia las prioridades: primero español, Ecuador y volumen; el inglés y Norteamérica pasan a la fase 3.
+
+### Cómo se lleva
+
+| Etapa | Dónde | Quién | Qué se comprueba |
+| --- | --- | --- | --- |
+| 1 (semanas 1 a 4) | Gimnasio de 3.000 | De 100 a 200 socios y de 3 a 5 entrenadores | Que registran y vuelven; qué les estorba. |
+| 2 (semanas 5 a 8) | Gimnasio de 3.000 | Todos los socios | Que el panel le sirve al dueño; primeras cifras de adherencia. |
+| 3 (desde la semana 9) | Gimnasio de 6.000 | Todos los socios | Que lo aprendido se repite en un gimnasio más grande. |
+
+- **El canal son los entrenadores y la recepción.** El socio entra con un QR en recepción o porque su entrenador se lo pide. Sin ellos la adopción no despega.
+- **No se abre a los 9.000 de golpe.** Un fallo ante 150 personas se corrige en un día; ante 9.000, quema el gimnasio.
+- **Acuerdo de piloto por escrito.** Gratis de 60 a 90 días a cambio de acceso a los entrenadores, una reunión semanal y permiso para usar las cifras agregadas. Qué pasa con los datos al terminar tiene que quedar dicho.
+
+### Qué se mide
+
+| Medida | Definición | Umbral propuesto |
+| --- | --- | --- |
+| Activación | Socios invitados que registran una sesión en sus primeros 7 días | 40 % |
+| Hábito | Socios activos que registran 2 o más sesiones por semana en la semana 4 | 50 % |
+| Retención de uso | Socios activos en la semana 4 sobre los activos en la semana 1 | 50 % |
+| Entrenadores | Entrenadores que asignan o revisan al menos una rutina por semana | La mayoría |
+| Señal comercial | El dueño acepta pagar al terminar el piloto | Sí o no |
+
+Los umbrales son hipótesis para tener con qué comparar, no cifras del sector.
+
+### Qué hace falta antes de la etapa 1
+
+- **Recuperar la contraseña.** Con miles de usuarios será la primera causa de soporte.
+- **Cuentas de gimnasio:** el socio se une con un QR, el entrenador ve a sus socios y el dueño ve el panel (puntos 1.1 y 1.2).
+- **Términos, privacidad y consentimiento** conforme a la ley de protección de datos de Ecuador. Las notas de molestias son datos sensibles. Hay que revisarlo con un abogado.
+- **Infraestructura de pago.** El plan gratuito de Cloudflare limita las peticiones diarias y las lecturas de la base; hoy cada archivo estático cuenta como petición y `GET /api/workouts` devuelve todo el historial en cada carga. Antes del piloto: plan de pago de Workers, historial paginado y un dominio propio.
+- **Confirmar las unidades.** La app solo usa kilos. Si las mancuernas y los discos de estos gimnasios están en libras, hay que añadirlas antes de empezar.
+- **Soporte:** un número de WhatsApp y una persona que responda durante el piloto.
 
 ## El mercado en cifras
 
@@ -92,15 +129,17 @@ Lo que tiene, según el código:
 
 - Registro guiado de un ejercicio a la vez, con pesos decimales, borrador recuperable y edición posterior.
 - RIR por serie, explicado para quien no lo conoce.
-- Chequeo de energía, recuperación y molestias al repetir una rutina, con una progresión simple (una repetición más si el RIR fue 2 o menos y no hay señales de freno).
+- Catálogo de 106 ejercicios con alias, grupo muscular y autocompletado; un nombre desconocido sigue valiendo como texto libre.
+- Fuerza por ejercicio (1RM estimado, récord y evolución), series semanales por grupo muscular y aviso de récord al guardar.
+- Coach por reglas: propone la carga de hoy según el RIR de la última vez, frena si la persona llega con poca energía, recuperación o una molestia, y resume qué atender en la semana.
+- Chequeo de energía, recuperación y molestias al repetir una rutina.
 - Progreso de RIR por rutina y por ejercicio, racha semanal contra la meta, calendario y agenda.
 - PWA con modo sin red, tutorial guiado y perfil de punto de partida.
 
 Lo que falta para competir:
 
-- **El ejercicio es texto libre.** «Press banca» y «press de banca» son ejercicios distintos para la app, así que ninguna métrica por ejercicio es fiable.
-- **No muestra récords, 1RM, volumen ni gráficos por ejercicio.** Existe `exerciseProgress()` con la fórmula de 1RM, pero no se usa en ninguna pantalla.
-- **Una sesión nueva empieza en blanco**, sin referencia de la vez anterior ni temporizador de descanso.
+- **Sin temporizador de descanso** ni imagen o vídeo de cada ejercicio.
+- **El Coach no conversa ni revisa la semana por su cuenta.** Ver «Coach con IA».
 - **Sin peso corporal ni medidas en el tiempo**; el perfil guarda un único valor.
 - **Solo cuentas individuales.** No existe gimnasio, entrenador ni rutina asignada.
 - **Solo español, kilos y hora de Ecuador.** El idioma (`es-EC`) y la zona horaria (`America/Guayaquil`) están fijos en `public/app.js`.
@@ -135,12 +174,15 @@ Riesgos:
 
 | # | Qué | De quién se aprende | Qué toca | Tamaño | Estado |
 | --- | --- | --- | --- | --- | --- |
-| 0.1 | Catálogo de ejercicios con alias, grupo muscular y autocompletado; normalizar los nombres ya guardados | Hevy, Alpha Progression | Migración, Worker, editor | Grande | Pendiente |
-| 0.2 | Métricas del socio: récords, 1RM estimado, series semanales por grupo muscular, gráfico por ejercicio | Hevy, Fitbod | `app.js` (se calcula con datos existentes) | Mediano | Pendiente |
-| 0.3 | «La vez anterior» al registrar y temporizador de descanso | Strong, Hevy | Editor | Mediano | Pendiente |
-| 0.4 | Inglés, libras y zona horaria del dispositivo | Todas | Textos, perfil, formato | Mediano | Pendiente |
-| 0.5 | Recuperación de contraseña, verificación de correo y límite de intentos | Requisito | Worker, proveedor de correo | Mediano | Pendiente |
-| 0.6 | Peso corporal y medidas en el tiempo | JEFIT, Tecnofit | Migración, perfil, progreso | Mediano | Pendiente |
+| 0.1 | Catálogo de ejercicios con alias, grupo muscular y autocompletado | Hevy, Alpha Progression | Migración, Worker, editor | Grande | Hecho |
+| 0.2 | Métricas del socio: récords, 1RM estimado, series semanales por grupo muscular, gráfico por ejercicio | Hevy, Fitbod | `app.js` | Mediano | Hecho |
+| 0.3 | «La vez anterior» al registrar, con la sugerencia del Coach | Strong, Hevy | Editor | Mediano | Hecho |
+| 0.4 | Coach por reglas: progresión según RIR y avisos de la semana | Alpha Progression, RP Hypertrophy | `app.js` | Mediano | Hecho |
+| 0.5 | Recuperación de contraseña y límite de intentos | Requisito del piloto | Worker, proveedor de correo | Mediano | Pendiente |
+| 0.6 | Historial paginado y plan de pago de Cloudflare | Requisito del piloto | Worker, `app.js` | Mediano | Pendiente |
+| 0.7 | Libras, si los gimnasios piloto las usan | Requisito del piloto | Perfil, formato | Mediano | Pendiente |
+| 0.8 | Temporizador de descanso | Strong, Hevy | Editor | Pequeño | Pendiente |
+| 0.9 | Peso corporal y medidas en el tiempo | JEFIT, Tecnofit | Migración, perfil, progreso | Mediano | Pendiente |
 
 ### Fase 1: gimnasio (producto mínimo vendible)
 
@@ -165,16 +207,45 @@ Riesgos:
 
 ### Fase 3: escala
 
-Cobro a gimnasios (Stripe en Norteamérica, un procesador local en LATAM), importación de socios desde EVO, Tecnofit o PushPress, portugués y, si los pilotos lo piden, envoltorio nativo para Apple Health y reloj.
+Inglés y zona horaria del dispositivo para Norteamérica, cobro a gimnasios (Stripe en Norteamérica, un procesador local en LATAM), importación de socios desde EVO, Tecnofit o PushPress, portugués y, si los pilotos lo piden, envoltorio nativo para Apple Health y reloj.
 
 ### Fuera de alcance por ahora
 
 Visión por cámara y velocidad de barra, nutrición, y todo lo que ya resuelve el software de gestión: reservas, cobros a socios y control de acceso.
 
+## Coach con IA
+
+El objetivo es un agente dentro de la app que haga que cada persona siga progresando. Se construye en dos capas.
+
+**Capa 1: motor de reglas (hecho).** `coachPlan()` decide la carga de hoy y `coachInsights()` resume la semana. Corre en el teléfono, no cuesta nada, funciona sin red y cada decisión se explica en una frase. Es también la fuente de datos de la capa 2.
+
+**Capa 2: agente con un modelo de lenguaje (pendiente).** Un punto nuevo en el Worker llama a la API de Claude con herramientas que leen los datos de esa persona. Hace tres cosas:
+
+- **Revisión semanal.** Cada lunes resume qué mejoró, qué se estancó y propone de uno a tres ajustes que se aplican con un toque.
+- **Conversación.** Responde a «¿por qué no subo en press?», «hoy solo tengo 30 minutos» o «me molesta el hombro». Ante dolor o lesión no diagnostica: baja la carga, propone una alternativa y remite a un profesional.
+- **Cambios con confirmación.** Puede proponer cambios a la rutina, pero nunca los guarda sin que la persona los acepte. En un gimnasio, el entrenador ve lo que el agente propuso.
+
+Coste estimado por uso, con los precios de Anthropic de septiembre de 2026 y suponiendo unos 3.500 tokens de entrada y 900 de salida por revisión, y dos llamadas por mensaje de conversación. Son estimaciones, no mediciones.
+
+| Modelo | Revisión semanal | Mensaje de conversación | 900 socios activos, revisión semanal |
+| --- | --- | --- | --- |
+| Claude Opus 5.5 | US$0,026 | US$0,027 | Unos US$100 al mes |
+| Claude Sonnet 5.5 | US$0,013 | US$0,013 | Unos US$50 al mes |
+| Claude Haiku 4.5 | US$0,007 | US$0,007 | Unos US$25 al mes |
+
+Las revisiones semanales pueden ir por lotes a mitad de precio. La conversación es lo que dispara el gasto, así que lleva un tope diario de mensajes por persona.
+
+Decisiones que faltan:
+
+1. **Cuenta y clave de la API de Anthropic,** guardada como secreto de Cloudflare. No va en el repositorio ni en el chat.
+2. **Modelo y presupuesto mensual.** El modelo recomendado por defecto es Claude Opus 5.5; bajar a uno más barato es una decisión de coste.
+3. **Consentimiento.** Los datos de entrenamiento salen a un tercero; hay que decirlo en la política de privacidad y pedirlo en la app. No se envía el nombre ni el correo.
+4. **Quién lo paga:** incluido en la tarifa del gimnasio o como función de pago para el socio.
+
 ## Preguntas abiertas
 
-1. ¿Qué tipo de gimnasio primero: musculación tradicional, funcional o CrossFit, o estudios pequeños con entrenador?
-2. ¿Hay uno o dos gimnasios dispuestos a probarlo? Un piloto define la fase 1 mejor que cualquier análisis.
+1. ¿Los equipos de los dos gimnasios están en kilos o en libras?
+2. ¿Qué software de gestión usa cada gimnasio? Define si hace falta importar socios.
 3. ¿SETTA se vende con su marca o como app de marca del gimnasio?
 4. ¿El gimnasio paga por todos sus socios, o el socio paga por funciones avanzadas?
 
@@ -203,3 +274,4 @@ Consultadas el 5 de octubre de 2026. Varias comparativas son blogs de los propio
 ## Registro de cambios
 
 - 5 oct 2026: primera versión. Tres familias de competidores, cifras de mercado, inventario de SETTA y hoja de ruta en cuatro fases.
+- 6 oct 2026: plan de pilotos en Quito (dos gimnasios de musculación, 3.000 y 6.000 usuarios). Hechos los puntos 0.1 a 0.4: catálogo, métricas, «la vez anterior» y Coach por reglas. Diseño y costes del Coach con IA. El inglés pasa a la fase 3.
