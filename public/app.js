@@ -34,6 +34,7 @@ const iconPaths = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6"/>',
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>',
   share: '<path d="M12 15V3.5M7.5 8 12 3.5 16.5 8"/><path d="M5 12v7a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-7"/>',
+  timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5M18.5 6.5 20 5"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20.5V16h-4.5"/>',
 };
 
@@ -674,6 +675,7 @@ function render() {
   applyBrand();
   document.documentElement.classList.toggle("has-sheet", Boolean(state.user && state.modal && state.modal !== "tutorial"));
   app.classList.toggle("tour-active", Boolean(state.user) && state.modal === "tutorial");
+  document.documentElement.classList.toggle("has-rest", Boolean(state.user && rest.endsAt));
   if (state.loading) {
     patch(app, `<div class="loading-screen startup-splash" data-key="splash" data-exit>${splashBrand()}<span class="splash-loader" aria-label="Cargando"></span></div>`);
     return;
@@ -716,6 +718,7 @@ function render() {
       <section id="view" class="view-shell" data-key="view:${key}" data-view="${state.tab}" data-dir="${navigation.direction}">${renderView()}</section>
     </main>
     <nav class="mobile-nav" data-key="nav" data-style="${navStyle}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
+    ${renderRestTimer()}
     ${renderModal()}
   `);
   const tutorial = state.modal === "tutorial";
@@ -1020,6 +1023,7 @@ function renderExerciseEditor() {
         ${lastTime ? lastTimeBlock(lastTime) : ""}
         <div class="set-list">${exercise.sets.map((set, setIndex) => setRow(set, setIndex)).join("")}</div>
         <button class="btn ghost full" data-action="add-set">${icon("plus")}Añadir serie</button>
+        ${tutorial ? "" : renderRestChoices()}
       </div>
       <div class="editor-actions"><button class="btn ghost" data-action="previous-exercise">${icon("arrow-left")}${index ? "Anterior" : "Datos"}</button>${finished ? "" : `<button class="btn" data-action="next-exercise">Siguiente ejercicio${icon("arrow-right")}</button>`}</div>
     </section>
@@ -1029,6 +1033,89 @@ function renderExerciseEditor() {
     ${finished && !complete ? `<div class="notice warning centered" data-key="save-pending">Aún falta completar ${train.exercises.length - done} ${train.exercises.length - done === 1 ? "ejercicio" : "ejercicios"}.</div>` : ""}
     <button class="btn ghost full" data-action="cancel-train">Cancelar sesión</button>
   `;
+}
+
+// Rest timer between sets. It counts down to an end time, so it survives
+// renders, a tab change and a locked phone; each second only its own node is
+// updated. It lives in memory and is never saved with the workout.
+const REST_CHOICES = [60, 90, 120, 180];
+const rest = { endsAt: 0, total: 0, timer: 0 };
+
+function restKey() { return `setta-rest:${state.user?.id || "guest"}`; }
+
+function restPreference() {
+  try {
+    const saved = Number(localStorage.getItem(restKey()));
+    return REST_CHOICES.includes(saved) ? saved : 90;
+  } catch { return 90; }
+}
+
+function restLeft() {
+  return Math.max(0, Math.ceil((rest.endsAt - Date.now()) / 1000));
+}
+
+function formatClock(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function startRest(seconds) {
+  if (state.modal === "tutorial") return;
+  try { localStorage.setItem(restKey(), String(seconds)); } catch {}
+  rest.total = seconds;
+  rest.endsAt = Date.now() + seconds * 1000;
+  render();
+  tickRest();
+}
+
+function extendRest(seconds) {
+  if (!rest.endsAt) return;
+  rest.endsAt += seconds * 1000;
+  rest.total = Math.max(rest.total, restLeft());
+  tickRest();
+}
+
+function stopRest() {
+  clearTimeout(rest.timer);
+  rest.endsAt = 0;
+}
+
+function tickRest() {
+  clearTimeout(rest.timer);
+  if (!rest.endsAt) return;
+  const left = restLeft();
+  if (!left) {
+    stopRest();
+    toast("Descanso terminado. Vamos con la siguiente serie.");
+    navigator.vibrate?.([180, 90, 180]);
+    render();
+    return;
+  }
+  const node = document.querySelector(".rest-timer");
+  if (node) {
+    node.querySelector(".rest-clock").textContent = formatClock(left);
+    const bar = node.querySelector(".rest-bar");
+    const css = `--rest-left:${(left / rest.total).toFixed(4)}`;
+    bar.setAttribute("data-style", css);
+    setInlineStyle(bar, css);
+  }
+  rest.timer = setTimeout(tickRest, (rest.endsAt - Date.now()) % 1000 || 1000);
+}
+
+function renderRestChoices() {
+  const preferred = restPreference();
+  return `<div class="rest-choices" data-key="rest-choices"><span>${icon("timer")}Descanso</span><div>${REST_CHOICES.map((seconds) => `<button type="button" class="${seconds === preferred ? "active" : ""}" data-action="rest-start" data-seconds="${seconds}" aria-label="Descansar ${seconds} segundos">${formatClock(seconds)}</button>`).join("")}</div></div>`;
+}
+
+function renderRestTimer() {
+  if (!rest.endsAt || state.modal === "tutorial") return "";
+  const left = restLeft();
+  return `<aside class="rest-timer" data-key="rest-timer" data-exit role="timer" aria-label="Descanso entre series">
+    <span class="metric-icon">${icon("timer")}</span>
+    <div><small>DESCANSO</small><strong class="rest-clock">${formatClock(left)}</strong></div>
+    <button type="button" class="btn ghost" data-action="rest-extend">+15 s</button>
+    <button type="button" class="icon-button" data-action="rest-stop" aria-label="Terminar el descanso">${icon("close")}</button>
+    <i class="rest-bar" data-style="--rest-left:${(left / rest.total).toFixed(4)}" aria-hidden="true"></i>
+  </aside>`;
 }
 
 function lastTimeBlock(session) {
@@ -2528,6 +2615,9 @@ function handleAction(element) {
   if (action === "previous-exercise") { if (state.train.activeExercise > 0) state.train.activeExercise -= 1; else state.train.stage = "details"; render(); revealExercise(); }
   if (action === "next-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de avanzar.","error"); state.train.activeExercise += 1; saveDraft(); render(); revealExercise(); }
   if (action === "add-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de añadir otro.", "error"); if (state.train.exercises.length >= 30) return toast("El máximo es 30 ejercicios por sesión.", "error"); state.train.exercises.push(blankExercise(state.train.muscleGroup)); state.train.exerciseCount = state.train.exercises.length; state.train.activeExercise = state.train.exercises.length - 1; saveDraft(); render(); revealExercise(); }
+  if (action === "rest-start") startRest(Number(element.dataset.seconds));
+  if (action === "rest-extend") extendRest(15);
+  if (action === "rest-stop") { stopRest(); render(); }
   if (action === "add-set") { const sets = state.train.exercises[state.train.activeExercise].sets; sets.push({ ...(sets.at(-1) || {weight:"",reps:"",rir:"2"}) }); saveDraft(); render(); }
   if (action === "remove-set") { const sets = state.train.exercises[state.train.activeExercise].sets; if (sets.length > 1) sets.splice(Number(element.dataset.setIndex),1); saveDraft(); render(); }
   if (action === "save-workout") saveWorkout();
@@ -2623,6 +2713,7 @@ async function finishTutorial() {
 
 async function logout() {
   try { await api("/api/auth/logout", { method:"POST" }); } catch {}
+  stopRest();
   state.user = null;
   state.profile = null;
   state.workouts = [];
@@ -2672,6 +2763,8 @@ function scheduleTutorialPosition() {
   });
 }
 window.addEventListener("resize", scheduleTutorialPosition);
+// Timers are throttled while the app is in the background; catch up on return.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tickRest(); });
 window.addEventListener("scroll", scheduleTutorialPosition, true);
 
 window.addEventListener("focus", async () => {
