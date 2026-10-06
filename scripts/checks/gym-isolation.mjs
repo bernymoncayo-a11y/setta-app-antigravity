@@ -162,6 +162,16 @@ try {
   expect("buscar socios por nombre", JSON.stringify(search.data.members?.map((member) => member.userId)) === JSON.stringify([bruno.id]), JSON.stringify(search.data.members?.map((member) => member.displayName)));
   expect("la búsqueda trata % como texto", (await ana.call(`/api/gyms/${gym1.id}/members?q=%25`)).data.members?.length === 0);
 
+  // Brand: name and color, owner only.
+  expect("la entrenadora no cambia la marca", (await elena.call(`/api/gyms/${gym1.id}`, "PATCH", { name: "Otro", brandColor: "#22d3ee" })).status === 403);
+  expect("un socio no cambia la marca", (await bruno.call(`/api/gyms/${gym1.id}`, "PATCH", { name: "Otro", brandColor: "#22d3ee" })).status === 403);
+  expect("otro dueño no cambia la marca", (await carla.call(`/api/gyms/${gym1.id}`, "PATCH", { name: "Otro", brandColor: "#22d3ee" })).status === 404);
+  expect("color de marca inválido", (await ana.call(`/api/gyms/${gym1.id}`, "PATCH", { name: gym1.name, brandColor: "#22d3e" })).status === 400);
+  const branded = await ana.call(`/api/gyms/${gym1.id}`, "PATCH", { name: `${gym1.name} Centro`, brandColor: "#22D3EE" });
+  expect("el dueño cambia nombre y color", branded.status === 200 && branded.data.gym.brandColor === "#22d3ee", JSON.stringify(branded.data.gym?.brandColor));
+  const seen = (await bruno.call("/api/gyms")).data.gyms[0];
+  expect("el socio ve la marca nueva", seen.name === `${gym1.name} Centro` && seen.brandColor === "#22d3ee", seen.name);
+
   // Invite code rotation and leaving.
   expect("una entrenadora no renueva el código", (await elena.call(`/api/gyms/${gym1.id}/invite`, "POST")).status === 403);
   const rotated = await ana.call(`/api/gyms/${gym1.id}/invite`, "POST");

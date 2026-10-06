@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v14-exercise-catalog";
+const CACHE_VERSION = "setta-shell-v15-gyms";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/exercises.json", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {

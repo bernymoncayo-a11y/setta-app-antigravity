@@ -1,6 +1,7 @@
 // Check in a headless browser at a phone viewport: joining a gym from an invite
 // link, the owner's gym tab (panel, people at risk, records, QR, roles), a
-// routine built from the catalog and assigned, and the member running it. SETTA_SCREENSHOTS=<dir> saves
+// routine built from the catalog and assigned, the gym's brand color, and the
+// member running the routine. SETTA_SCREENSHOTS=<dir> saves
 // a capture of each screen.
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -234,14 +235,45 @@ try {
   expect("el dueño nombra entrenador al socio", /ahora es entrenador/.test(saved.toast) && saved.row?.includes("Entrenador"), saved.toast);
   expect("el panel se recalcula: un entrenador ya no cuenta como socio", saved.stats[0] === "0", saved.stats.join(" | "));
   expect("el filtro Equipo muestra dueño y entrenador", saved.staff.length === 2 && saved.staff.includes(member.displayName), saved.staff.join(", "));
-  // 5. The member runs the routine with the regular editor and the Coach.
+  // 5. Brand: the owner picks a color; the app's accent tokens follow it.
+  const brand = JSON.parse(await evaluate(`
+    window.scrollTo(0, 0);
+    const accent = () => getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim();
+    const out = { before: accent(), chip: text(".gym-chip") };
+    document.querySelector("[data-action=brand-pick][data-color='#3fa7ff']").click();
+    await sleep(200);
+    out.preview = getComputedStyle(document.querySelector(".brand-preview .section-label")).color;
+    out.unchanged = accent();
+    const picker = document.querySelector("[data-brand-field=color]");
+    picker.value = "#1a237e";
+    picker.dispatchEvent(new Event("input", { bubbles: true }));
+    await sleep(200);
+    out.adjusted = text(".brand-card .chart-note");
+    document.querySelector("[data-action=brand-pick][data-color='#3fa7ff']").click();
+    await sleep(200);
+    document.querySelector(".brand-card").scrollIntoView();
+    return JSON.stringify(out);
+  `));
+  await shot("10-marca");
+  const branded = JSON.parse(await evaluate(`
+    document.querySelector("[data-action=brand-save]").click();
+    await sleep(1200);
+    const styles = getComputedStyle(document.documentElement);
+    return JSON.stringify({ toast: text("#toast"), accent: styles.getPropertyValue("--color-accent").trim(), soft: styles.getPropertyValue("--color-accent-soft").trim(), nav: getComputedStyle(document.querySelector(".mobile-nav .nav-liquid")).backgroundImage });
+  `));
+  expect("el gimnasio se nombra en la cabecera", brand.chip === gym.name, brand.chip);
+  expect("la vista previa usa el color elegido sin cambiar aún la app", brand.preview === "rgb(63, 167, 255)" && brand.unchanged === "#ff9d2e", `${brand.preview} · ${brand.unchanged}`);
+  expect("un color oscuro se aclara para leerse", /Aclaramos/.test(brand.adjusted || ""), brand.adjusted);
+  expect("al guardar, los tokens de acento siguen a la marca", /Marca guardada/.test(branded.toast) && branded.accent === "#3fa7ff" && branded.soft === "rgba(63, 167, 255, .1)" && branded.nav.includes("rgb(63, 167, 255)"), `${branded.accent} · ${branded.soft}`);
+
+  // 6. The member runs the routine with the regular editor and the Coach.
   await evaluate(`await fetch("/api/auth/logout", { method: "POST" }); await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ email: member.email, password: member.password })}) });`);
   await go(APP);
   const run = JSON.parse(await evaluate(`
     const type = (element, value) => { element.focus(); element.value = value; element.dispatchEvent(new Event("input", { bubbles: true })); };
     document.querySelector(".mobile-nav [data-tab=train]").click();
     await sleep(700);
-    const out = { section: text(".assigned-routines h2"), card: text(".assigned-routines .routine-card strong") };
+    const out = { section: text(".assigned-routines h2"), card: text(".assigned-routines .routine-card strong"), accent: getComputedStyle(document.documentElement).getPropertyValue("--color-accent").trim(), chip: text(".gym-chip") };
     window.scrollTo(0, 0);
     return JSON.stringify(out);
   `));
@@ -268,6 +300,7 @@ try {
     const workouts = (await (await fetch("/api/workouts")).json()).workouts;
     return JSON.stringify({ toast: text("#toast"), saved: workouts[0].name + ":" + workouts[0].sets.length, fatal: document.body.innerText.includes("Necesitamos recargar") });
   `));
+  expect("el socio ve la marca del gimnasio", run.accent === "#3fa7ff" && run.chip === gym.name, `${run.accent} · ${run.chip}`);
   expect("Entrenar muestra la rutina del entrenador", run.section === "Rutinas de tu entrenador" && run.card === "Fuerza A", JSON.stringify(run));
   expect("pasa por el chequeo de cómo llega", prepared.readiness === "Antes de empezar Fuerza A", prepared.readiness);
   expect("sin historial: series y repeticiones del entrenador, peso en blanco", prepared.first.name === "Sentadilla con barra" && JSON.stringify(prepared.first.sets) === JSON.stringify(["x6x2", "x6x2", "x6x2", "x6x2"]) && /pide 4 × 6/.test(prepared.first.note), `${prepared.first.sets.join(" , ")} · ${prepared.first.note}`);

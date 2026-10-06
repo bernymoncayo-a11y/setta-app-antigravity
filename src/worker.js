@@ -787,6 +787,9 @@ async function handleGyms(request, env, url, user) {
   // The routines assigned to the signed-in user, from every gym they belong to.
   if (url.pathname === "/api/gyms/routines" && method === "GET") return listAssignedRoutines(env, user.id);
 
+  const gymPath = url.pathname.match(/^\/api\/gyms\/(\d+)$/);
+  if (gymPath && method === "PATCH") return updateGym(request, env, user.id, Number(gymPath[1]));
+
   const match = url.pathname.match(/^\/api\/gyms\/(\d+)\/([a-z]+)(?:\/(\d+)(?:\/([a-z]+))?)?$/);
   if (!match) return null;
   const gymId = Number(match[1]);
@@ -944,6 +947,18 @@ async function changeGymRole(request, env, userId, gymId, memberId) {
      WHERE gym_id = ? AND user_id = ? AND status = 'active'`,
   ).bind(role, gymId, memberId).run();
   return json({ ok: true, userId: memberId, role });
+}
+
+// Name and brand color, shown to every member of the gym.
+async function updateGym(request, env, userId, gymId) {
+  const gym = validateGym(await readJson(request));
+  if (gym.error) return json({ error: gym.error }, 400);
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  await env.SETTA_DB.prepare(
+    "UPDATE gyms SET name = ?, brand_color = COALESCE(?, brand_color), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+  ).bind(gym.name, gym.brandColor, gymId).run();
+  return gymResponse(env, userId, gymId);
 }
 
 async function rotateGymInvite(env, userId, gymId) {

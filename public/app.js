@@ -66,6 +66,7 @@ const state = {
   gymPanel: { key: null, data: null, loading: false, error: false, loadedAt: 0 },
   gymFilter: "risk",
   gymRoutines: { key: null, items: [], loading: false, error: false },
+  brandDraft: null,
   // The routine template being edited in the gym tab, and its open suggestions.
   routineDraft: null,
   routineSuggest: null,
@@ -670,6 +671,7 @@ function viewRank() {
 }
 
 function render() {
+  applyBrand();
   document.documentElement.classList.toggle("has-sheet", Boolean(state.user && state.modal && state.modal !== "tutorial"));
   app.classList.toggle("tour-active", Boolean(state.user) && state.modal === "tutorial");
   if (state.loading) {
@@ -697,9 +699,12 @@ function render() {
   patch(app, `
     <header class="app-header" data-key="header">
       <div class="header-inner">
-        <button class="brand" data-action="tab" data-tab="dashboard" aria-label="Ir al panel">
-          ${brandMark()}
-        </button>
+        <div class="header-brand">
+          <button class="brand" data-action="tab" data-tab="dashboard" aria-label="Ir al panel">
+            ${brandMark()}
+          </button>
+          ${activeGym() ? `<span class="gym-chip truncate">${escapeHtml(activeGym().name)}</span>` : ""}
+        </div>
         <div class="header-actions">
           <button class="btn" data-action="new-workout">${icon("plus")}Registrar sesión</button>
           <button class="avatar" data-action="profile" aria-label="Abrir perfil">${escapeHtml(initials)}</button>
@@ -1170,6 +1175,81 @@ function normalizeInviteCode(value) {
   return /^[A-HJ-NP-Z2-9]{8}$/.test(code) ? code : null;
 }
 
+// Gym brand. The owner picks a color; SETTA derives the whole accent family
+// from it and sets those tokens on <html>, so every screen follows. A color too
+// dark to read on the app's surfaces is lightened until it reaches 4.5:1.
+const DEFAULT_BRAND = "#ff9d2e";
+const BRAND_PRESETS = ["#ff9d2e", "#ff5a5f", "#ff5fa2", "#a78bfa", "#3fa7ff", "#22d3ee", "#34d399", "#a3e635", "#facc15"];
+const hexRgb = (hex) => { const value = parseInt(hex.slice(1), 16); return [(value >> 16) & 255, (value >> 8) & 255, value & 255]; };
+const rgbHex = (rgb) => `#${rgb.map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+const mixRgb = (from, to, amount) => from.map((value, index) => value + (to[index] - value) * amount);
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.map((value) => { const channel = value / 255; return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(a, b) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+const brandBase = {};
+function brandTokens(hex) {
+  if (!brandBase.surface) {
+    const styles = getComputedStyle(document.documentElement);
+    brandBase.surface = hexRgb(styles.getPropertyValue("--color-surface-1").trim());
+    brandBase.ink = hexRgb(styles.getPropertyValue("--color-accent-ink").trim());
+  }
+  const white = [255, 255, 255];
+  let accent = hexRgb(hex);
+  let adjusted = false;
+  for (let step = 0; step < 20 && contrastRatio(accent, brandBase.surface) < 4.5; step += 1) {
+    accent = mixRgb(accent, white, 0.12);
+    adjusted = true;
+  }
+  const light = mixRgb(accent, white, 0.2);
+  const mid = mixRgb(accent, [0, 0, 0], 0.12);
+  const strong = mixRgb(accent, [0, 0, 0], 0.2);
+  const deep = mixRgb(accent, [0, 0, 0], 0.38);
+  const ink = contrastRatio(accent, brandBase.ink) >= contrastRatio(accent, white) ? brandBase.ink : white;
+  const triplet = (rgb) => rgb.map(Math.round).join(", ");
+  return {
+    adjusted,
+    tokens: {
+      "--accent-rgb": triplet(accent),
+      "--accent-mid-rgb": triplet(mid),
+      "--accent-strong-rgb": triplet(strong),
+      "--accent-deep-rgb": triplet(deep),
+      "--color-accent": rgbHex(accent),
+      "--color-accent-light": rgbHex(light),
+      "--color-accent-strong": rgbHex(strong),
+      "--color-accent-deep": rgbHex(deep),
+      "--color-accent-ink": rgbHex(ink),
+      "--color-accent-soft": `rgba(${triplet(accent)}, .1)`,
+      "--color-accent-line": `rgba(${triplet(accent)}, .28)`,
+      "--gradient-accent": `linear-gradient(135deg, ${rgbHex(light)}, ${rgbHex(accent)} 52%, ${rgbHex(strong)})`,
+      "--gradient-heat": `linear-gradient(90deg, ${rgbHex(deep)}, ${rgbHex(strong)}, ${rgbHex(accent)})`,
+      "--shadow-accent": `0 8px 22px rgba(${triplet(strong)}, .2)`,
+    },
+  };
+}
+
+function brandStyle(hex) {
+  return Object.entries(brandTokens(hex).tokens).map(([name, value]) => `${name}:${value}`).join(";");
+}
+
+let appliedBrand = null;
+function applyBrand() {
+  const gym = state.user ? activeGym() : null;
+  const color = gym && gym.brandColor !== DEFAULT_BRAND ? gym.brandColor : null;
+  if (color === appliedBrand) return;
+  const root = document.documentElement;
+  if (appliedBrand) for (const name of Object.keys(brandTokens(appliedBrand).tokens)) root.style.removeProperty(name);
+  if (color) for (const [name, value] of Object.entries(brandTokens(color).tokens)) root.style.setProperty(name, value);
+  appliedBrand = color;
+}
+
 function isStaff(gym) {
   return Boolean(gym) && (gym.role === "owner" || gym.role === "coach");
 }
@@ -1406,7 +1486,42 @@ function renderGym() {
     ${renderRoutinesCard(gym)}
     ${renderGymRecords(panel)}
     ${empty ? "" : renderInviteCard(gym)}
+    ${gym.role === "owner" ? renderBrandCard(gym) : ""}
   `;
+}
+
+function renderBrandCard(gym) {
+  if (state.brandDraft?.gymId !== gym.id) state.brandDraft = { gymId: gym.id, name: gym.name, color: gym.brandColor };
+  const draft = state.brandDraft;
+  const { adjusted } = brandTokens(draft.color);
+  const changed = draft.name.trim() !== gym.name || draft.color !== gym.brandColor;
+  return `<section class="card brand-card">
+    <p class="section-label">MARCA</p><h2>Nombre y color</h2>
+    <p class="muted">Tus socios ven el nombre y el color del gimnasio en toda la app.</p>
+    <div class="form-grid brand-form">
+      <label class="field">Nombre del gimnasio<input data-brand-field="name" value="${escapeHtml(draft.name)}" maxlength="60" /></label>
+      <div class="field"><span>Color</span><div class="swatches" role="radiogroup" aria-label="Color de marca">${BRAND_PRESETS.map((color) => `<button type="button" class="swatch ${draft.color === color ? "active" : ""}" role="radio" aria-checked="${draft.color === color}" aria-label="Color ${color}" data-action="brand-pick" data-color="${color}" data-style="--swatch:${color}"></button>`).join("")}${BRAND_PRESETS.includes(draft.color) ? `<label class="swatch custom" aria-label="Elegir otro color">${icon("plus")}<input type="color" data-brand-field="color" value="${escapeHtml(draft.color)}" /></label>` : `<label class="swatch custom active" aria-label="Otro color, ${escapeHtml(draft.color)}" data-style="--swatch:${escapeHtml(draft.color)}"><input type="color" data-brand-field="color" value="${escapeHtml(draft.color)}" /></label>`}</div></div>
+      <div class="brand-preview" data-style="${brandStyle(draft.color)}" aria-hidden="true"><p class="section-label">${escapeHtml((draft.name.trim() || gym.name).toUpperCase())}</p><div><span class="pill">Meta cumplida</span><span class="btn">Guardar entrenamiento</span></div><i class="week-meter"><b></b></i></div>
+      ${adjusted ? '<p class="chart-note">Aclaramos un poco este color para que se lea sobre el fondo oscuro.</p>' : ""}
+    </div>
+    <button class="btn full brand-save" data-action="brand-save" ${changed ? "" : "disabled"}>Guardar marca</button>
+  </section>`;
+}
+
+async function saveBrand() {
+  const gym = activeGym();
+  const draft = state.brandDraft;
+  const name = draft.name.replace(/\s+/g, " ").trim();
+  if (name.length < 2) return toast("El nombre del gimnasio debe tener al menos 2 caracteres.", "error");
+  try {
+    const { gym: updated } = await api(`/api/gyms/${gym.id}`, { method: "PATCH", body: JSON.stringify({ name, brandColor: draft.color }) });
+    Object.assign(gym, updated);
+    state.brandDraft = null;
+    toast("Marca guardada. Tus socios la verán al abrir SETTA.");
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 function renderGymStats(panel) {
@@ -2249,6 +2364,9 @@ function installEvents() {
     const data = element.dataset;
     if (data.gymField) {
       state.gymForm[data.gymField] = element.value;
+    } else if (data.brandField) {
+      state.brandDraft[data.brandField] = data.brandField === "color" ? element.value.toLowerCase() : element.value;
+      render();
     } else if (data.routineField) {
       state.routineDraft[data.routineField] = element.value;
     } else if (data.template) {
@@ -2363,6 +2481,8 @@ function handleAction(element) {
   }
   if (action === "gym-role-pick") { state.gymRoleDraft = element.dataset.role; render(); }
   if (action === "gym-role-save") saveGymRole();
+  if (action === "brand-pick") { state.brandDraft.color = element.dataset.color; render(); }
+  if (action === "brand-save") saveBrand();
   if (action === "start-assigned") startAssignedRoutine(element.dataset.routineId);
   if (action === "routine-new") openRoutineEditor();
   if (action === "routine-edit") openRoutineEditor(Number(element.dataset.routineId));
@@ -2511,6 +2631,7 @@ async function logout() {
   state.gymPanel = emptyPanel();
   state.gymRoutines = emptyRoutines();
   state.routineDraft = null;
+  state.brandDraft = null;
   state.gymAssign = null;
   state.assignedRoutines = [];
   state.modal = null;
