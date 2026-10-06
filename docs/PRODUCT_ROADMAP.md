@@ -1,6 +1,6 @@
 # Mercado y hoja de ruta de SETTA
 
-Actualizado: 6 de octubre de 2026. Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
+Actualizado: 6 de octubre de 2026 (gimnasios). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
 
 ## Objetivo
 
@@ -45,9 +45,9 @@ Los umbrales son hipótesis para tener con qué comparar, no cifras del sector.
 ### Qué hace falta antes de la etapa 1
 
 - **Recuperar la contraseña.** Con miles de usuarios será la primera causa de soporte.
-- **Cuentas de gimnasio:** el socio se une con un QR, el entrenador ve a sus socios y el dueño ve el panel (puntos 1.1 y 1.2).
+- **Cuentas de gimnasio:** hechas (puntos 1.1 a 1.4). Falta probarlas con el dueño y los entrenadores del primer gimnasio, en un iPhone real.
 - **Términos, privacidad y consentimiento** conforme a la ley de protección de datos de Ecuador. Las notas de molestias son datos sensibles. Hay que revisarlo con un abogado.
-- **Infraestructura de pago.** El plan gratuito de Cloudflare limita las peticiones diarias y las lecturas de la base; hoy cada archivo estático cuenta como petición y `GET /api/workouts` devuelve todo el historial en cada carga. Antes del piloto: plan de pago de Workers, historial paginado y un dominio propio.
+- **Infraestructura de pago.** El plan gratuito de Cloudflare limita las peticiones diarias y las lecturas de la base; hoy cada archivo estático cuenta como petición y `GET /api/workouts` devuelve todo el historial en cada carga. El panel del gimnasio lee del orden de 350.000 filas por apertura con 3.000 socios y 1.200 activos en la semana (los récords recorren el último año de quienes entrenaron), así que con el plan gratuito apenas aguanta una docena de aperturas al día. Antes del piloto: plan de pago de Workers, historial paginado y un dominio propio.
 - **Confirmar las unidades.** La app solo usa kilos. Si las mancuernas y los discos de estos gimnasios están en libras, hay que añadirlas antes de empezar.
 - **Soporte:** un número de WhatsApp y una persona que responda durante el piloto.
 
@@ -135,13 +135,16 @@ Lo que tiene, según el código:
 - Chequeo de energía, recuperación y molestias al repetir una rutina.
 - Progreso de RIR por rutina y por ejercicio, racha semanal contra la meta, calendario y agenda.
 - PWA con modo sin red, tutorial guiado y perfil de punto de partida.
+- Gimnasios con roles de dueño, entrenador y socio. El socio se une con un enlace `?gym=CÓDIGO` o un QR, y antes de confirmar ve qué verá el gimnasio. El dueño cambia roles, renueva el código y edita nombre y color.
+- Panel del gimnasio para dueño y entrenadores: socios, quién entrenó, quién cumple su meta, socios en riesgo (10 días o más sin registrar), última sesión de cada uno y récords de la semana. Se calcula en el Worker con consultas agregadas y paginadas; ninguna ruta envía las sesiones de un socio a otra persona.
+- Rutinas del gimnasio: el entrenador las arma con el catálogo (series, repeticiones y RIR) y las asigna; el socio las ve arriba en Entrenar y las hace con el editor de siempre. El Coach mantiene las series, repeticiones y RIR del entrenador y solo mueve el peso.
+- Marca del gimnasio: su nombre en la cabecera y su color en todos los acentos de la app.
 
 Lo que falta para competir:
 
 - **Sin temporizador de descanso** ni imagen o vídeo de cada ejercicio.
 - **El Coach no conversa ni revisa la semana por su cuenta.** Ver «Coach con IA».
 - **Sin peso corporal ni medidas en el tiempo**; el perfil guarda un único valor.
-- **Solo cuentas individuales.** No existe gimnasio, entrenador ni rutina asignada.
 - **Solo español, kilos y hora de Ecuador.** El idioma (`es-EC`) y la zona horaria (`America/Guayaquil`) están fijos en `public/app.js`.
 - **Cuenta incompleta para vender:** sin recuperación de contraseña, verificación de correo ni límite de intentos (ya anotado en `docs/SECURITY.md`), y sin términos, política de privacidad ni exportación o borrado de datos.
 
@@ -188,10 +191,10 @@ Riesgos:
 
 | # | Qué | De quién se aprende | Qué toca | Tamaño | Estado |
 | --- | --- | --- | --- | --- | --- |
-| 1.1 | Gimnasios, roles (dueño, entrenador, socio) e invitación por enlace o QR | Trainerize, Everfit | Migración, autorización | Grande | Pendiente |
-| 1.2 | Panel del gimnasio: socios activos, última sesión, adherencia contra la meta, socios en riesgo, récords de la semana | Nadie lo hace bien para independientes | Vista nueva, consultas agregadas | Grande | Pendiente |
-| 1.3 | Rutinas del gimnasio que el entrenador asigna y el socio ejecuta | Trainerize, EVO | Migración, editor | Grande | Pendiente |
-| 1.4 | Marca del gimnasio: nombre, logo y color | Todas lo cobran aparte | Tokens de diseño, manifiesto | Mediano | Pendiente |
+| 1.1 | Gimnasios, roles (dueño, entrenador, socio) e invitación por enlace o QR | Trainerize, Everfit | Migración, autorización | Grande | Hecho |
+| 1.2 | Panel del gimnasio: socios activos, última sesión, adherencia contra la meta, socios en riesgo, récords de la semana | Nadie lo hace bien para independientes | Vista nueva, consultas agregadas | Grande | Hecho |
+| 1.3 | Rutinas del gimnasio que el entrenador asigna y el socio ejecuta | Trainerize, EVO | Migración, editor | Grande | Hecho |
+| 1.4 | Marca del gimnasio: nombre y color (falta el logo y el manifiesto con la marca) | Todas lo cobran aparte | Tokens de diseño, manifiesto | Mediano | Hecho en parte |
 | 1.5 | Términos, privacidad, exportar y borrar mis datos | Requisito legal | Worker, textos | Mediano | Pendiente |
 
 ### Fase 2: retención y diferenciación
@@ -274,4 +277,5 @@ Consultadas el 5 de octubre de 2026. Varias comparativas son blogs de los propio
 ## Registro de cambios
 
 - 5 oct 2026: primera versión. Tres familias de competidores, cifras de mercado, inventario de SETTA y hoja de ruta en cuatro fases.
+- 6 oct 2026 (gimnasios): hechos los puntos 1.1 a 1.3 y el nombre y color del 1.4. Migraciones 0005 (gimnasios y miembros) y 0006 (rutinas). Falta el logo del gimnasio, probarlo en un iPhone y en la PWA instalada, y validarlo con el dueño y los entrenadores del primer piloto.
 - 6 oct 2026: plan de pilotos en Quito (dos gimnasios de musculación, 3.000 y 6.000 usuarios). Hechos los puntos 0.1 a 0.4: catálogo, métricas, «la vez anterior» y Coach por reglas. Diseño y costes del Coach con IA. El inglés pasa a la fase 3.

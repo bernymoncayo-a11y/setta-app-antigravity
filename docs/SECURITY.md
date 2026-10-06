@@ -3,6 +3,7 @@
 ## Controles implementados
 
 - Todas las consultas de perfiles y entrenamientos se filtran por `user_id`.
+- Gimnasios: el acceso de dueño y entrenadores a datos de socios pasa por una sola función, `gymAccess()`, que exige que quien llama y cada cuenta afectada sean miembros activos del mismo gimnasio, con un rol permitido. Solo reciben agregados (última sesión, días de la semana, meta y récords); nunca sesiones, series, notas ni molestias, ni el correo. El socio ve qué compartirá antes de unirse y puede salir cuando quiera. `scripts/checks/gym-isolation.mjs` lo comprueba entre dos gimnasios y entre socios.
 - Las contraseñas nuevas se derivan con scrypt y salt aleatorio; se verifican también hashes PBKDF2-SHA-256 heredados de 210.000 iteraciones.
 - Los tokens de sesión tienen 256 bits aleatorios y se almacenan únicamente como SHA-256.
 - La cookie de sesión usa `HttpOnly`, `Secure`, `SameSite=Lax` y caducidad de 30 días. En la base, la caducidad se guarda con `sqliteTimestamp()` y se compara con `datetime()`, de modo que la sesión vence en el instante exacto.
@@ -22,7 +23,9 @@
 5. Confirmar que los backups de D1 estén habilitados.
 6. Revisar dependencias y ejecutar análisis de seguridad antes de cada despliegue.
 7. Añadir Google OAuth únicamente después de validar el acceso por correo.
-8. Retirar `'unsafe-inline'` de la CSP en `src/worker.js`: `public/app.js` ya aplica los estilos dinámicos con `setProperty()`, así que solo falta el cambio en el Worker y probarlo en un iPhone.
+8. Limitar los intentos en `GET /api/gyms/invite` y `POST /api/gyms/join`. Hoy el código de 8 caracteres (unos 10¹² valores) es la única barrera para adivinar el nombre de un gimnasio o unirse sin invitación; el dueño puede renovarlo.
+9. Revisar con un abogado el texto que acepta el socio al unirse a un gimnasio y la política de privacidad (ley de protección de datos de Ecuador).
+10. Retirar `'unsafe-inline'` de la CSP en `src/worker.js`: `public/app.js` ya aplica los estilos dinámicos con `setProperty()`, así que solo falta el cambio en el Worker y probarlo en un iPhone.
 
 ## Datos sensibles
 

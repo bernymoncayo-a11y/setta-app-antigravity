@@ -52,6 +52,11 @@ async function handleApi(request, env, url) {
     if (request.method === "POST") return prepareSitesMigration(request, env);
   }
 
+  // The invite link is opened before signing in, so it can name the gym.
+  if (request.method === "GET" && url.pathname === "/api/gyms/invite") {
+    return previewGymInvite(env, url.searchParams.get("code"));
+  }
+
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
 
@@ -74,6 +79,11 @@ async function handleApi(request, env, url) {
     if (request.method === "POST") return createWorkout(request, env, user.id);
     if (request.method === "PUT") return updateWorkout(request, env, user.id);
     if (request.method === "DELETE") return deleteWorkout(env, user.id, url.searchParams.get("id"));
+  }
+
+  if (url.pathname === "/api/gyms" || url.pathname.startsWith("/api/gyms/")) {
+    const response = await handleGyms(request, env, url, user);
+    if (response) return response;
   }
 
   return json({ error: "Ruta no encontrada." }, 404);
@@ -757,6 +767,562 @@ async function getWorkoutResponse(env, userId, workoutId, status = 200) {
   return json({ workout: serializeWorkout(workout, sets.results.map(serializeSet)) }, status);
 }
 
+// Gyms. Every query above is scoped to the signed-in user; the gym endpoints
+// are the only place where one account reads another account's data, and they
+// all pass through gymAccess() first.
+const GYM_ROLES = ["owner", "coach", "member"];
+const GYM_STAFF = ["owner", "coach"];
+const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const DEFAULT_BRAND_COLOR = "#ff9d2e";
+const MAX_OWNED_GYMS = 5;
+
+async function handleGyms(request, env, url, user) {
+  const method = request.method;
+  if (url.pathname === "/api/gyms") {
+    if (method === "GET") return listMyGyms(env, user.id);
+    if (method === "POST") return createGym(request, env, user.id);
+    return null;
+  }
+  if (url.pathname === "/api/gyms/join" && method === "POST") return joinGym(request, env, user.id);
+  // The routines assigned to the signed-in user, from every gym they belong to.
+  if (url.pathname === "/api/gyms/routines" && method === "GET") return listAssignedRoutines(env, user.id);
+
+  const gymPath = url.pathname.match(/^\/api\/gyms\/(\d+)$/);
+  if (gymPath && method === "PATCH") return updateGym(request, env, user.id, Number(gymPath[1]));
+
+  const match = url.pathname.match(/^\/api\/gyms\/(\d+)\/([a-z]+)(?:\/(\d+)(?:\/([a-z]+))?)?$/);
+  if (!match) return null;
+  const gymId = Number(match[1]);
+  const section = match[2];
+  const itemId = match[3] ? Number(match[3]) : null;
+  const action = match[4] || null;
+
+  if (section === "routines") {
+    if (itemId === null && method === "GET") return listGymRoutines(env, user.id, gymId);
+    if (itemId === null && method === "POST") return saveGymRoutine(request, env, user.id, gymId, null);
+    if (itemId !== null && !action && method === "PUT") return saveGymRoutine(request, env, user.id, gymId, itemId);
+    if (itemId !== null && !action && method === "DELETE") return deleteGymRoutine(env, user.id, gymId, itemId);
+    if (itemId !== null && action === "assignments" && method === "GET") return listRoutineAssignments(env, user.id, gymId, itemId);
+    if (itemId !== null && action === "assignments" && method === "PUT") return updateRoutineAssignments(request, env, user.id, gymId, itemId);
+    return null;
+  }
+  if (action) return null;
+
+  if (section === "dashboard" && itemId === null && method === "GET") return gymDashboard(env, user.id, gymId);
+  if (section === "members" && itemId === null && method === "GET") return listGymMembers(env, user.id, gymId, url.searchParams);
+  if (section === "members" && itemId !== null && method === "PATCH") return changeGymRole(request, env, user.id, gymId, itemId);
+  if (section === "leave" && itemId === null && method === "POST") return leaveGym(env, user.id, gymId);
+  if (section === "invite" && itemId === null && method === "POST") return rotateGymInvite(env, user.id, gymId);
+  return null;
+}
+
+// The single membership rule. The actor must be an active member of the gym
+// with one of `roles`, and every account in `memberIds` must be an active
+// member of that same gym. Returns { gym, role } or the error response.
+async function gymAccess(env, actorId, gymId, { roles = GYM_ROLES, memberIds = [] } = {}) {
+  if (!Number.isSafeInteger(gymId)) return json({ error: "Gimnasio no encontrado." }, 404);
+  const gym = await env.SETTA_DB.prepare(
+    `SELECT g.*, gm.role FROM gym_members gm
+     JOIN gyms g ON g.id = gm.gym_id
+     WHERE gm.gym_id = ? AND gm.user_id = ? AND gm.status = 'active'`,
+  ).bind(gymId, actorId).first();
+  if (!gym) return json({ error: "Gimnasio no encontrado." }, 404);
+  if (!roles.includes(gym.role)) return json({ error: "Tu rol en este gimnasio no permite esta acción." }, 403);
+
+  const ids = [...new Set(memberIds)];
+  if (ids.length) {
+    if (ids.length > 100 || ids.some((id) => !Number.isSafeInteger(id))) return json({ error: "Socios inválidos." }, 400);
+    const found = await env.SETTA_DB.prepare(
+      `SELECT COUNT(*) AS total FROM gym_members
+       WHERE gym_id = ? AND status = 'active' AND user_id IN (${ids.map(() => "?").join(",")})`,
+    ).bind(gymId, ...ids).first();
+    if (found.total !== ids.length) return json({ error: "Esa persona no pertenece a este gimnasio." }, 404);
+  }
+  return { gym, role: gym.role };
+}
+
+async function listMyGyms(env, userId) {
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT g.*, gm.role, gm.joined_at FROM gym_members gm
+     JOIN gyms g ON g.id = gm.gym_id
+     WHERE gm.user_id = ? AND gm.status = 'active'
+     ORDER BY gm.joined_at, g.id`,
+  ).bind(userId).all();
+  return json({ gyms: rows.results.map(serializeGym) });
+}
+
+async function createGym(request, env, userId) {
+  const body = await readJson(request);
+  const gym = validateGym(body);
+  if (gym.error) return json({ error: gym.error }, 400);
+
+  const owned = await env.SETTA_DB.prepare(
+    "SELECT COUNT(*) AS total FROM gym_members WHERE user_id = ? AND role = 'owner' AND status = 'active'",
+  ).bind(userId).first();
+  if (owned.total >= MAX_OWNED_GYMS) return json({ error: `Puedes administrar hasta ${MAX_OWNED_GYMS} gimnasios.` }, 409);
+
+  const named = slugify(gym.name);
+  const baseSlug = named.length >= 2 ? named : "gimnasio";
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const slug = attempt ? `${baseSlug}-${randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, "x")}` : baseSlug;
+    try {
+      // One transaction: a gym never exists without its owner.
+      const [created] = await env.SETTA_DB.batch([
+        env.SETTA_DB.prepare(
+          `INSERT INTO gyms (name, slug, invite_code, brand_color, created_by_user_id)
+           VALUES (?, ?, ?, ?, ?) RETURNING id`,
+        ).bind(gym.name, slug, inviteCode(), gym.brandColor || DEFAULT_BRAND_COLOR, userId),
+        env.SETTA_DB.prepare(
+          "INSERT INTO gym_members (gym_id, user_id, role) VALUES ((SELECT id FROM gyms WHERE slug = ?), ?, 'owner')",
+        ).bind(slug, userId),
+      ]);
+      return gymResponse(env, userId, created.results[0].id, 201);
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("unique")) throw error;
+    }
+  }
+  return json({ error: "No se pudo crear el gimnasio. Inténtalo de nuevo." }, 409);
+}
+
+async function previewGymInvite(env, rawCode) {
+  const code = normalizeInviteCode(rawCode);
+  if (!code) return json({ error: "El código de invitación no es válido." }, 400);
+  const gym = await env.SETTA_DB.prepare(
+    "SELECT name, brand_color FROM gyms WHERE invite_code = ?",
+  ).bind(code).first();
+  if (!gym) return json({ error: "No encontramos un gimnasio con ese código." }, 404);
+  return json({ gym: { name: gym.name, brandColor: gym.brand_color } });
+}
+
+async function joinGym(request, env, userId) {
+  const body = await readJson(request);
+  const code = normalizeInviteCode(body.code);
+  if (!code) return json({ error: "El código de invitación no es válido." }, 400);
+  const gym = await env.SETTA_DB.prepare("SELECT id FROM gyms WHERE invite_code = ?").bind(code).first();
+  if (!gym) return json({ error: "No encontramos un gimnasio con ese código." }, 404);
+
+  // Joining again keeps the role of an active member; someone who left comes
+  // back as a member.
+  await env.SETTA_DB.prepare(
+    `INSERT INTO gym_members (gym_id, user_id, role, status) VALUES (?, ?, 'member', 'active')
+     ON CONFLICT(gym_id, user_id) DO UPDATE SET
+       role = CASE WHEN gym_members.status = 'active' THEN gym_members.role ELSE 'member' END,
+       joined_at = CASE WHEN gym_members.status = 'active' THEN gym_members.joined_at ELSE CURRENT_TIMESTAMP END,
+       status = 'active',
+       updated_at = CURRENT_TIMESTAMP`,
+  ).bind(gym.id, userId).run();
+  return gymResponse(env, userId, gym.id);
+}
+
+async function leaveGym(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId);
+  if (access instanceof Response) return access;
+  if (access.role === "owner" && !(await hasAnotherOwner(env, gymId, userId))) {
+    return json({ error: "Nombra a otro dueño antes de salir del gimnasio." }, 409);
+  }
+  await env.SETTA_DB.batch([
+    env.SETTA_DB.prepare(
+      `UPDATE gym_members SET status = 'left', updated_at = CURRENT_TIMESTAMP
+       WHERE gym_id = ? AND user_id = ?`,
+    ).bind(gymId, userId),
+    env.SETTA_DB.prepare(
+      `DELETE FROM gym_routine_assignments
+       WHERE user_id = ? AND routine_id IN (SELECT id FROM gym_routines WHERE gym_id = ?)`,
+    ).bind(userId, gymId),
+  ]);
+  return json({ ok: true });
+}
+
+async function changeGymRole(request, env, userId, gymId, memberId) {
+  const body = await readJson(request);
+  const role = String(body.role || "");
+  if (!GYM_ROLES.includes(role)) return json({ error: "Rol inválido." }, 400);
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"], memberIds: [memberId] });
+  if (access instanceof Response) return access;
+  if (memberId === userId && role !== "owner" && !(await hasAnotherOwner(env, gymId, userId))) {
+    return json({ error: "El gimnasio necesita al menos un dueño." }, 409);
+  }
+  await env.SETTA_DB.prepare(
+    `UPDATE gym_members SET role = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE gym_id = ? AND user_id = ? AND status = 'active'`,
+  ).bind(role, gymId, memberId).run();
+  return json({ ok: true, userId: memberId, role });
+}
+
+// Name and brand color, shown to every member of the gym.
+async function updateGym(request, env, userId, gymId) {
+  const gym = validateGym(await readJson(request));
+  if (gym.error) return json({ error: gym.error }, 400);
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  await env.SETTA_DB.prepare(
+    "UPDATE gyms SET name = ?, brand_color = COALESCE(?, brand_color), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+  ).bind(gym.name, gym.brandColor, gymId).run();
+  return gymResponse(env, userId, gymId);
+}
+
+async function rotateGymInvite(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await env.SETTA_DB.prepare(
+        "UPDATE gyms SET invite_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).bind(inviteCode(), gymId).run();
+      return gymResponse(env, userId, gymId);
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("unique")) throw error;
+    }
+  }
+  return json({ error: "No se pudo generar un código nuevo." }, 409);
+}
+
+// One row per active member with what the panel needs: last session, days
+// trained this week and the weekly goal from their profile. Never the sessions.
+// Bound parameters: ?1 gym, ?2 today, ?3 week start, ?4 week end.
+const GYM_ROSTER = `
+  SELECT gm.user_id, gm.role, gm.joined_at, u.display_name,
+    COALESCE(tp.days_per_week, 3) AS goal,
+    (SELECT MAX(w.workout_date) FROM workouts w WHERE w.user_id = gm.user_id AND w.workout_date <= ?2) AS last_date,
+    (SELECT COUNT(DISTINCT w.workout_date) FROM workouts w WHERE w.user_id = gm.user_id AND w.workout_date BETWEEN ?3 AND ?4) AS week_days,
+    (SELECT COUNT(*) FROM workouts w WHERE w.user_id = gm.user_id AND w.workout_date BETWEEN ?3 AND ?4) AS week_sessions
+  FROM gym_members gm
+  JOIN users u ON u.id = gm.user_id
+  LEFT JOIN training_profiles tp ON tp.user_id = gm.user_id
+  WHERE gm.gym_id = ?1 AND gm.status = 'active'`;
+// A member is at risk after RISK_DAYS without a session; someone who never
+// logged one counts from the day they joined. ?5 is the cut-off date.
+const RISK_DAYS = 10;
+const AT_RISK = "COALESCE(last_date, date(joined_at)) <= ?5";
+const RECORD_LOOKBACK_DAYS = 365;
+
+// The gym's week runs Monday to Sunday in Ecuador, like the app.
+function gymCalendar(now = Date.now()) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Guayaquil" }).format(new Date(now));
+  const noon = Date.parse(`${today}T12:00:00Z`);
+  const weekday = (new Date(noon).getUTCDay() + 6) % 7;
+  const shift = (days) => new Date(noon + days * 86_400_000).toISOString().slice(0, 10);
+  return { today, weekStart: shift(-weekday), weekEnd: shift(6 - weekday), riskDate: shift(-RISK_DAYS), lookback: shift(-RECORD_LOOKBACK_DAYS) };
+}
+
+async function gymDashboard(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const calendar = gymCalendar();
+  const { today, weekStart, weekEnd, riskDate, lookback } = calendar;
+
+  const summary = await env.SETTA_DB.prepare(
+    `SELECT COUNT(*) AS members,
+       COALESCE(SUM(week_days > 0), 0) AS trained,
+       COALESCE(SUM(week_days >= goal), 0) AS met_goal,
+       COALESCE(SUM(${AT_RISK}), 0) AS at_risk,
+       COALESCE(SUM(week_sessions), 0) AS sessions
+     FROM (${GYM_ROSTER} AND gm.role = 'member')`,
+  ).bind(gymId, today, weekStart, weekEnd, riskDate).first();
+
+  // Best estimated 1RM of each exercise this week against the best of the
+  // previous year, only for members who trained this week. Same formula as
+  // estimate1rm() in public/app.js.
+  const records = await env.SETTA_DB.prepare(
+    `WITH active AS (
+       SELECT DISTINCT w.user_id FROM gym_members gm
+       JOIN workouts w ON w.user_id = gm.user_id
+       WHERE gm.gym_id = ?1 AND gm.status = 'active' AND gm.role = 'member' AND w.workout_date BETWEEN ?2 AND ?3
+     ),
+     best AS (
+       SELECT w.user_id,
+         COALESCE(ws.exercise_slug, 'name:' || lower(trim(ws.exercise))) AS exercise_key,
+         w.workout_date >= ?2 AS this_week,
+         MAX(CASE WHEN ws.reps <= 1 THEN ws.weight ELSE ws.weight * (1 + MIN(ws.reps, 12) / 30.0) END) AS best,
+         MAX(ws.exercise) AS exercise
+       FROM active a
+       JOIN workouts w ON w.user_id = a.user_id
+       JOIN workout_sets ws ON ws.workout_id = w.id
+       WHERE ws.weight > 0 AND w.workout_date BETWEEN ?4 AND ?3
+       GROUP BY w.user_id, exercise_key, this_week
+     )
+     SELECT cur.user_id, u.display_name, cur.exercise_key, cur.exercise, cur.best, prev.best AS previous,
+       COUNT(*) OVER () AS total
+     FROM best cur
+     JOIN best prev ON prev.user_id = cur.user_id AND prev.exercise_key = cur.exercise_key AND prev.this_week = 0
+     JOIN users u ON u.id = cur.user_id
+     WHERE cur.this_week = 1 AND cur.best > prev.best
+     ORDER BY (cur.best - prev.best) / prev.best DESC, cur.user_id
+     LIMIT 10`,
+  ).bind(gymId, weekStart, weekEnd, lookback).all();
+
+  return json({
+    week: { today, start: weekStart, end: weekEnd, riskDays: RISK_DAYS },
+    summary: {
+      members: summary.members,
+      trainedThisWeek: summary.trained,
+      metGoal: summary.met_goal,
+      atRisk: summary.at_risk,
+      sessionsThisWeek: summary.sessions,
+    },
+    records: records.results.map((row) => ({
+      userId: row.user_id,
+      displayName: row.display_name,
+      exercise: exerciseBySlug.get(row.exercise_key)?.name || row.exercise,
+      best: Math.round(row.best * 10) / 10,
+      previous: Math.round(row.previous * 10) / 10,
+    })),
+    recordCount: records.results[0]?.total || 0,
+  });
+}
+
+async function listGymMembers(env, userId, gymId, params) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const { limit, offset } = pageParams(params);
+  const { today, weekStart, weekEnd, riskDate } = gymCalendar();
+  const filter = params.get("filter");
+  // ?8 narrows by name; an empty search matches everyone.
+  const search = `%${String(params.get("q") || "").trim().slice(0, 60).replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
+  // Members at risk: the longest absent first. Everyone else: by name.
+  const where = filter === "risk" ? "role = 'member' AND at_risk" : filter === "staff" ? "role IN ('owner', 'coach')" : "1";
+  const order = filter === "risk" ? "COALESCE(last_date, date(joined_at)), user_id" : "display_name COLLATE NOCASE, user_id";
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT * FROM (SELECT *, ${AT_RISK} AS at_risk FROM (${GYM_ROSTER}))
+     WHERE ${where} AND display_name LIKE ?8 ESCAPE '\\'
+     ORDER BY ${order} LIMIT ?6 OFFSET ?7`,
+  ).bind(gymId, today, weekStart, weekEnd, riskDate, limit + 1, offset, search).all();
+  const members = rows.results.slice(0, limit).map((row) => ({
+    userId: row.user_id,
+    displayName: row.display_name,
+    role: row.role,
+    joinedAt: row.joined_at,
+    lastWorkoutDate: row.last_date,
+    weekDays: row.week_days,
+    weekGoal: row.goal,
+    atRisk: row.role === "member" && Boolean(row.at_risk),
+  }));
+  return json({ members, nextOffset: rows.results.length > limit ? offset + limit : null });
+}
+
+const MAX_ROUTINES_PER_GYM = 50;
+const MAX_ROUTINE_EXERCISES = 20;
+
+async function listGymRoutines(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT r.*, (SELECT COUNT(*) FROM gym_routine_assignments a
+       JOIN gym_members gm ON gm.user_id = a.user_id AND gm.gym_id = r.gym_id AND gm.status = 'active'
+       WHERE a.routine_id = r.id) AS assigned_count
+     FROM gym_routines r WHERE r.gym_id = ? ORDER BY r.updated_at DESC, r.id DESC`,
+  ).bind(gymId).all();
+  return json({ routines: await withRoutineExercises(env, rows.results) });
+}
+
+async function listAssignedRoutines(env, userId) {
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT r.*, g.name AS gym_name, a.assigned_at FROM gym_routine_assignments a
+     JOIN gym_routines r ON r.id = a.routine_id
+     JOIN gym_members gm ON gm.gym_id = r.gym_id AND gm.user_id = a.user_id AND gm.status = 'active'
+     JOIN gyms g ON g.id = r.gym_id
+     WHERE a.user_id = ?
+     ORDER BY a.assigned_at DESC, r.id DESC
+     LIMIT 50`,
+  ).bind(userId).all();
+  return json({ routines: await withRoutineExercises(env, rows.results) });
+}
+
+async function saveGymRoutine(request, env, userId, gymId, routineId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const routine = validateRoutine(await readJson(request));
+  if (routine.error) return json({ error: routine.error }, 400);
+
+  let id = routineId;
+  const statements = [];
+  if (id === null) {
+    const count = await env.SETTA_DB.prepare("SELECT COUNT(*) AS total FROM gym_routines WHERE gym_id = ?").bind(gymId).first();
+    if (count.total >= MAX_ROUTINES_PER_GYM) return json({ error: `Un gimnasio guarda hasta ${MAX_ROUTINES_PER_GYM} rutinas.` }, 409);
+    id = Number(`${Date.now()}${String(crypto.getRandomValues(new Uint16Array(1))[0] % 1000).padStart(3, "0")}`);
+    statements.push(env.SETTA_DB.prepare(
+      "INSERT INTO gym_routines (id, gym_id, name, notes, created_by_user_id) VALUES (?, ?, ?, ?, ?)",
+    ).bind(id, gymId, routine.name, routine.notes, userId));
+  } else {
+    const owned = await env.SETTA_DB.prepare("SELECT id FROM gym_routines WHERE id = ? AND gym_id = ?").bind(id, gymId).first();
+    if (!owned) return json({ error: "Rutina no encontrada." }, 404);
+    statements.push(
+      env.SETTA_DB.prepare(
+        "UPDATE gym_routines SET name = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND gym_id = ?",
+      ).bind(routine.name, routine.notes, id, gymId),
+      env.SETTA_DB.prepare("DELETE FROM gym_routine_exercises WHERE routine_id = ?").bind(id),
+    );
+  }
+  routine.exercises.forEach((exercise, position) => statements.push(env.SETTA_DB.prepare(
+    `INSERT INTO gym_routine_exercises (routine_id, position, exercise_slug, exercise, muscle_group, sets, reps, rir)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(id, position, exercise.slug, exercise.name, exercise.group, exercise.sets, exercise.reps, exercise.rir)));
+  await env.SETTA_DB.batch(statements);
+
+  const saved = await env.SETTA_DB.prepare("SELECT *, 0 AS assigned_count FROM gym_routines WHERE id = ? AND gym_id = ?").bind(id, gymId).first();
+  const [serialized] = await withRoutineExercises(env, [saved]);
+  return json({ routine: serialized }, routineId === null ? 201 : 200);
+}
+
+async function deleteGymRoutine(env, userId, gymId, routineId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const result = await env.SETTA_DB.prepare("DELETE FROM gym_routines WHERE id = ? AND gym_id = ?").bind(routineId, gymId).run();
+  if (!result.meta.changes) return json({ error: "Rutina no encontrada." }, 404);
+  return json({ ok: true });
+}
+
+async function listRoutineAssignments(env, userId, gymId, routineId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT a.user_id FROM gym_routine_assignments a
+     JOIN gym_routines r ON r.id = a.routine_id AND r.gym_id = ?
+     JOIN gym_members gm ON gm.gym_id = r.gym_id AND gm.user_id = a.user_id AND gm.status = 'active'
+     WHERE a.routine_id = ?`,
+  ).bind(gymId, routineId).all();
+  return json({ userIds: rows.results.map((row) => row.user_id) });
+}
+
+async function updateRoutineAssignments(request, env, userId, gymId, routineId) {
+  const body = await readJson(request);
+  const ids = (value) => (Array.isArray(value) ? [...new Set(value.map(Number))] : []);
+  const add = ids(body.add);
+  const remove = ids(body.remove).filter((id) => !add.includes(id));
+  if (add.length > 100 || remove.length > 100 || remove.some((id) => !Number.isSafeInteger(id))) return json({ error: "Socios inválidos." }, 400);
+  // Only people of this gym can receive one of its routines.
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF, memberIds: add });
+  if (access instanceof Response) return access;
+  const routine = await env.SETTA_DB.prepare("SELECT id FROM gym_routines WHERE id = ? AND gym_id = ?").bind(routineId, gymId).first();
+  if (!routine) return json({ error: "Rutina no encontrada." }, 404);
+
+  const statements = add.map((memberId) => env.SETTA_DB.prepare(
+    `INSERT INTO gym_routine_assignments (routine_id, user_id, assigned_by_user_id) VALUES (?, ?, ?)
+     ON CONFLICT(routine_id, user_id) DO NOTHING`,
+  ).bind(routineId, memberId, userId));
+  if (remove.length) {
+    statements.push(env.SETTA_DB.prepare(
+      `DELETE FROM gym_routine_assignments WHERE routine_id = ? AND user_id IN (${remove.map(() => "?").join(",")})`,
+    ).bind(routineId, ...remove));
+  }
+  if (statements.length) await env.SETTA_DB.batch(statements);
+  return listRoutineAssignments(env, userId, gymId, routineId);
+}
+
+async function withRoutineExercises(env, routines) {
+  if (!routines.length) return [];
+  const exercises = await env.SETTA_DB.prepare(
+    `SELECT * FROM gym_routine_exercises WHERE routine_id IN (${routines.map(() => "?").join(",")})
+     ORDER BY routine_id, position`,
+  ).bind(...routines.map((routine) => routine.id)).all();
+  const grouped = new Map();
+  for (const row of exercises.results) {
+    if (!grouped.has(row.routine_id)) grouped.set(row.routine_id, []);
+    grouped.get(row.routine_id).push({
+      exerciseSlug: row.exercise_slug,
+      exercise: row.exercise,
+      muscleGroup: row.muscle_group,
+      sets: row.sets,
+      reps: row.reps,
+      rir: row.rir,
+    });
+  }
+  return routines.map((row) => ({
+    id: row.id,
+    gymId: row.gym_id,
+    gymName: row.gym_name ?? null,
+    name: row.name,
+    notes: row.notes,
+    exercises: grouped.get(row.id) || [],
+    assignedCount: row.assigned_count ?? null,
+    assignedAt: row.assigned_at ?? null,
+    updatedAt: row.updated_at,
+  }));
+}
+
+function validateRoutine(body) {
+  const routine = {
+    name: String(body.name ?? "").replace(/\s+/g, " ").trim(),
+    notes: String(body.notes ?? "").trim(),
+    exercises: Array.isArray(body.exercises) ? body.exercises.map((item) => {
+      const entry = exerciseBySlug.get(String(item?.exerciseSlug || ""));
+      return { slug: entry?.slug, name: entry?.name, group: entry?.group, sets: Number(item?.sets), reps: Number(item?.reps), rir: Number(item?.rir) };
+    }) : [],
+  };
+  if (!routine.name || routine.name.length > 100) routine.error = "El nombre de la rutina debe tener entre 1 y 100 caracteres.";
+  else if (routine.notes.length > 500) routine.error = "Las indicaciones admiten hasta 500 caracteres.";
+  else if (!routine.exercises.length || routine.exercises.length > MAX_ROUTINE_EXERCISES) routine.error = `Una rutina lleva entre 1 y ${MAX_ROUTINE_EXERCISES} ejercicios.`;
+  else if (routine.exercises.some((exercise) => !exercise.slug)) routine.error = "Elige cada ejercicio de la lista del catálogo.";
+  else if (routine.exercises.some((exercise) => !integerIn(exercise.sets, 1, 10) || !integerIn(exercise.reps, 1, 50) || !numberIn(exercise.rir, 0, 5))) {
+    routine.error = "Revisa las series (1 a 10), las repeticiones (1 a 50) y el RIR (0 a 5).";
+  }
+  return routine;
+}
+
+async function gymResponse(env, userId, gymId, status = 200) {
+  const row = await env.SETTA_DB.prepare(
+    `SELECT g.*, gm.role, gm.joined_at FROM gym_members gm
+     JOIN gyms g ON g.id = gm.gym_id
+     WHERE gm.gym_id = ? AND gm.user_id = ? AND gm.status = 'active'`,
+  ).bind(gymId, userId).first();
+  if (!row) return json({ error: "Gimnasio no encontrado." }, 404);
+  return json({ gym: serializeGym(row) }, status);
+}
+
+async function hasAnotherOwner(env, gymId, userId) {
+  const other = await env.SETTA_DB.prepare(
+    `SELECT 1 FROM gym_members
+     WHERE gym_id = ? AND user_id != ? AND role = 'owner' AND status = 'active' LIMIT 1`,
+  ).bind(gymId, userId).first();
+  return Boolean(other);
+}
+
+function pageParams(params) {
+  const limit = Math.min(50, Math.max(1, Number.parseInt(params.get("limit"), 10) || 25));
+  const offset = Math.min(100_000, Math.max(0, Number.parseInt(params.get("offset"), 10) || 0));
+  return { limit, offset };
+}
+
+function validateGym(body) {
+  const gym = {
+    name: String(body.name ?? "").replace(/\s+/g, " ").trim(),
+    brandColor: body.brandColor == null || body.brandColor === "" ? null : String(body.brandColor).trim().toLowerCase(),
+  };
+  if (gym.name.length < 2 || gym.name.length > 60) gym.error = "El nombre del gimnasio debe tener entre 2 y 60 caracteres.";
+  else if (gym.brandColor !== null && !/^#[0-9a-f]{6}$/.test(gym.brandColor)) gym.error = "El color debe ser un código como #ff9d2e.";
+  return gym;
+}
+
+function serializeGym(row) {
+  const staff = GYM_STAFF.includes(row.role);
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    brandColor: row.brand_color,
+    role: row.role,
+    joinedAt: row.joined_at,
+    // Only the people who invite see the code.
+    inviteCode: staff ? row.invite_code : null,
+  };
+}
+
+function inviteCode() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => INVITE_ALPHABET[byte & 31]).join("");
+}
+
+function normalizeInviteCode(value) {
+  const code = String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return code.length === 8 && [...code].every((character) => INVITE_ALPHABET.includes(character)) ? code : "";
+}
+
+function slugify(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+}
+
 function validateProfile(body) {
   const profile = {
     age: Number(body.age),
@@ -864,8 +1430,10 @@ function serializeWorkout(row, sets) {
 // no slug stored and are matched by name when they are read.
 const exerciseSlugs = new Set();
 const exerciseSlugByKey = new Map();
+const exerciseBySlug = new Map();
 for (const item of exerciseCatalog) {
   exerciseSlugs.add(item.slug);
+  exerciseBySlug.set(item.slug, item);
   for (const label of [item.name, ...item.aliases]) {
     const key = exerciseKey(label);
     if (key && !exerciseSlugByKey.has(key)) exerciseSlugByKey.set(key, item.slug);

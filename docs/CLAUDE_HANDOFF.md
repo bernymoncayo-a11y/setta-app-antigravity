@@ -44,6 +44,17 @@ Bernardo quiere vender SETTA a gimnasios de musculación independientes y tiene 
 
 Verificado en Edge con viewport de teléfono; falta Safari y la PWA instalada. Las pantallas nuevas están en la página «Pantallas» del archivo de Figma.
 
+## Gimnasios (6 de octubre de 2026)
+
+Punto 2 de la hoja de ruta (fase 1, gimnasio mínimo vendible), en cuatro partes:
+
+- **Gimnasios y roles** (migración 0005): quien crea un gimnasio queda como dueño; los socios se unen con `?gym=CÓDIGO` o el QR de la pestaña Gimnasio, que se dibuja en SVG dentro de `app.js` para no cargar scripts externos con la CSP actual. Antes de unirse, una hoja dice qué verá el gimnasio. El dueño cambia roles, renueva el código y nunca deja el gimnasio sin dueño.
+- **Panel** para dueño y entrenadores: socios, quién entrenó, quién cumple su meta semanal, socios en riesgo (10 días o más sin registrar) y récords de la semana, con la lista de personas paginada y filtrable. Todo sale de consultas agregadas del Worker.
+- **Rutinas del gimnasio** (migración 0006): el entrenador las arma con el catálogo y las asigna; el socio las ve arriba en Entrenar, pasa por el chequeo de cómo llega y las hace con el editor de siempre. `coachPlan()` respeta series, repeticiones y RIR del entrenador y solo mueve el peso.
+- **Marca:** nombre en la cabecera y color en todos los tokens de acento (`brandTokens()`).
+
+Verificado en Chromium sin interfaz a 390×844 con `scripts/checks/gym-isolation.mjs` y `scripts/checks/gym-ui.mjs`, y con 3.000 socios sembrados en la D1 local. Falta Safari, la PWA instalada en iPhone y el logo del gimnasio. En la página «Pantallas» de Figma se añadieron «Unirse al gimnasio», «Panel del gimnasio» y «Rutina asignada» con las variables `SETTA` y los estilos `SETTA/*`; no se pudieron revisar con una captura porque el plan gratuito agotó las llamadas del conector, y faltan el editor de rutinas, la hoja para asignar y la tarjeta de marca.
+
 ## Decisiones y pendientes
 
 - La versión de Sites permanece como demo/respaldo. Hay código para preparar y reclamar una transferencia vinculada a la cuenta autenticada, pero verifica por usuario qué perfiles, sesiones y series llegaron antes de declarar la migración completa. Evita duplicados y compara conteos. No vuelques datos personales en el repositorio.
