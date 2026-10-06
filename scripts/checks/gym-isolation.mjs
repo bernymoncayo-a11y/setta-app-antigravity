@@ -132,6 +132,36 @@ try {
   expect("fila del socio: última sesión y semana contra su meta", row.lastWorkoutDate === today && row.weekDays === 1 && row.weekGoal === 3 && row.atRisk === false, JSON.stringify(row));
   expect("fila del socio: sin series, notas ni molestias", Object.keys(row).every((key) => ["userId", "displayName", "role", "joinedAt", "lastWorkoutDate", "weekDays", "weekGoal", "atRisk"].includes(key)), Object.keys(row).join(","));
 
+  // Routines: built by staff from the catalog, assigned only inside the gym.
+  const template = { name: "Fuerza A", notes: "Calienta 10 minutos.", exercises: [
+    { exerciseSlug: "sentadilla-barra", sets: 4, reps: 6, rir: 2 },
+    { exerciseSlug: "press-banca-barra", sets: 3, reps: 8, rir: 2 },
+  ] };
+  const created = await elena.call(`/api/gyms/${gym1.id}/routines`, "POST", template);
+  const routine = created.data.routine;
+  expect("la entrenadora crea una rutina con el catálogo", created.status === 201 && routine.exercises[0].exercise === "Sentadilla con barra" && routine.exercises[0].muscleGroup === "Piernas", created.status);
+  expect("ejercicio fuera del catálogo rechazado", (await elena.call(`/api/gyms/${gym1.id}/routines`, "POST", { ...template, exercises: [{ exerciseSlug: "inventado", sets: 3, reps: 8, rir: 2 }] })).status === 400);
+  expect("series fuera de rango rechazadas", (await elena.call(`/api/gyms/${gym1.id}/routines`, "POST", { ...template, exercises: [{ exerciseSlug: "prensa", sets: 11, reps: 8, rir: 2 }] })).status === 400);
+  expect("un socio no crea rutinas", (await bruno.call(`/api/gyms/${gym1.id}/routines`, "POST", template)).status === 403);
+  expect("un socio no lista las rutinas del gimnasio", (await bruno.call(`/api/gyms/${gym1.id}/routines`)).status === 403);
+  expect("el dueño de otro gimnasio no crea rutinas aquí", (await carla.call(`/api/gyms/${gym1.id}/routines`, "POST", template)).status === 404);
+  const assigned = await elena.call(`/api/gyms/${gym1.id}/routines/${routine.id}/assignments`, "PUT", { add: [bruno.id, felix.id] });
+  expect("la entrenadora asigna a dos socios", assigned.status === 200 && assigned.data.userIds.length === 2, JSON.stringify(assigned.data));
+  expect("no se asigna a alguien de otro gimnasio", (await elena.call(`/api/gyms/${gym1.id}/routines/${routine.id}/assignments`, "PUT", { add: [dario.id] })).status === 404);
+  expect("otro gimnasio no asigna esta rutina por su ruta", (await carla.call(`/api/gyms/${gym2.id}/routines/${routine.id}/assignments`, "PUT", { add: [dario.id] })).status === 404);
+  expect("otro gimnasio no borra esta rutina por su ruta", (await carla.call(`/api/gyms/${gym2.id}/routines/${routine.id}`, "DELETE")).status === 404);
+  expect("otro gimnasio no edita esta rutina por su ruta", (await carla.call(`/api/gyms/${gym2.id}/routines/${routine.id}`, "PUT", template)).status === 404);
+  const mine = await bruno.call("/api/gyms/routines");
+  expect("el socio ve su rutina asignada con sus ejercicios", mine.data.routines?.length === 1 && mine.data.routines[0].exercises.length === 2 && mine.data.routines[0].gymName === gym1.name, JSON.stringify(mine.data.routines?.map((item) => item.name)));
+  expect("un socio de otro gimnasio no la ve", (await dario.call("/api/gyms/routines")).data.routines?.length === 0);
+  const listed = await ana.call(`/api/gyms/${gym1.id}/routines`);
+  expect("el dueño ve la rutina y a cuántos está asignada", listed.data.routines?.[0]?.assignedCount === 2, JSON.stringify(listed.data.routines?.map((item) => item.assignedCount)));
+  const edited = await elena.call(`/api/gyms/${gym1.id}/routines/${routine.id}`, "PUT", { ...template, name: "Fuerza A2", exercises: template.exercises.slice(0, 1) });
+  expect("editar reemplaza la rutina", edited.status === 200 && edited.data.routine.name === "Fuerza A2" && edited.data.routine.exercises.length === 1);
+  const search = await ana.call(`/api/gyms/${gym1.id}/members?q=bru`);
+  expect("buscar socios por nombre", JSON.stringify(search.data.members?.map((member) => member.userId)) === JSON.stringify([bruno.id]), JSON.stringify(search.data.members?.map((member) => member.displayName)));
+  expect("la búsqueda trata % como texto", (await ana.call(`/api/gyms/${gym1.id}/members?q=%25`)).data.members?.length === 0);
+
   // Invite code rotation and leaving.
   expect("una entrenadora no renueva el código", (await elena.call(`/api/gyms/${gym1.id}/invite`, "POST")).status === 403);
   const rotated = await ana.call(`/api/gyms/${gym1.id}/invite`, "POST");
@@ -143,6 +173,9 @@ try {
   expect("quien sale desaparece de la lista", !afterLeave.includes(felix.id));
   expect("quien sale ya no tiene el gimnasio", (await felix.call("/api/gyms")).data.gyms.length === 0);
   expect("quien sale no reaparece por la ruta del gimnasio", (await felix.call(`/api/gyms/${gym1.id}/members`)).status === 404);
+  expect("quien sale deja de ver las rutinas del gimnasio", (await felix.call("/api/gyms/routines")).data.routines?.length === 0);
+  expect("y deja de contar en la asignación", JSON.stringify((await ana.call(`/api/gyms/${gym1.id}/routines/${routine.id}/assignments`)).data.userIds) === JSON.stringify([bruno.id]));
+  expect("borrar la rutina se la quita al socio", (await ana.call(`/api/gyms/${gym1.id}/routines/${routine.id}`, "DELETE")).status === 200 && (await bruno.call("/api/gyms/routines")).data.routines?.length === 0);
   expect("dario solo ve su gimnasio", JSON.stringify((await dario.call("/api/gyms")).data.gyms.map((gym) => gym.id)) === JSON.stringify([gym2.id]));
 } finally {
   cleanup();

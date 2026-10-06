@@ -65,6 +65,15 @@ const state = {
   gymMembers: { key: null, items: [], nextOffset: 0, loading: false, error: false },
   gymPanel: { key: null, data: null, loading: false, error: false, loadedAt: 0 },
   gymFilter: "risk",
+  gymRoutines: { key: null, items: [], loading: false, error: false },
+  // The routine template being edited in the gym tab, and its open suggestions.
+  routineDraft: null,
+  routineSuggest: null,
+  routineDeleteId: null,
+  // The sheet that assigns a routine to members.
+  gymAssign: null,
+  // Routines the member's coaches assigned to them.
+  assignedRoutines: [],
   gymMemberId: null,
   gymRoleDraft: null,
   gymLeaveId: null,
@@ -211,11 +220,24 @@ function exerciseHistory() {
 // Coach: what to aim for today on one exercise, from how its last session went.
 // Double progression steered by RIR: easy sets move up, sets taken to the limit
 // repeat, and a day with low readiness never progresses.
-function coachPlan(lastSets, hold = false) {
+function coachPlan(lastSets, hold = false, target = null) {
   const sets = lastSets.map((set) => ({ weight: Number(set.weight), reps: Number(set.reps), rir: Number(set.rir) }));
   const averageRir = sets.reduce((sum, set) => sum + set.rir, 0) / sets.length;
   const loaded = sets.some((set) => set.weight > 0);
   const heavier = (weight) => (weight > 0 ? Math.round((weight + (weight >= 20 ? 2.5 : 1)) * 100) / 100 : 0);
+  // A routine from the gym's coach fixes sets, reps and RIR; only the weight
+  // moves: up when every set reached the reps with at least one more rep in
+  // reserve than asked.
+  if (target) {
+    const top = Math.max(...sets.map((set) => set.weight));
+    const room = loaded && sets.every((set) => set.reps >= target.reps) && averageRir >= target.rir + 1;
+    const move = !hold && room ? "load" : "hold";
+    const reason = hold ? "Hoy mantenemos el peso: llegas con poca energía, recuperación o una molestia."
+      : room ? "La última vez completaste las repeticiones con margen. Sube el peso."
+      : averageRir <= 1 ? "La última vez quedaste al límite. Repite el peso."
+      : "Repite el peso hasta completar las repeticiones con margen.";
+    return { move, reason, sets: Array.from({ length: target.sets }, () => ({ weight: move === "load" ? heavier(top) : top, reps: target.reps, rir: target.rir })) };
+  }
   if (hold) return { move: "hold", reason: "Hoy mantenemos la carga: llegas con poca energía, recuperación o una molestia.", sets };
   if (averageRir <= 1) return { move: "hold", reason: "La última vez quedaste al límite. Repite peso y repeticiones buscando RIR 1–2.", sets };
   if (loaded && averageRir >= 4) return { move: "load", reason: "Te sobraron 4 o más repeticiones. Sube el peso.", sets: sets.map((set) => ({ ...set, weight: heavier(set.weight) })) };
@@ -612,11 +634,13 @@ async function boot() {
 }
 
 async function loadData() {
-  const [profileData, workoutsData] = await Promise.all([
+  const [profileData, workoutsData, assignedData] = await Promise.all([
     api("/api/training-profile"),
     api("/api/workouts"),
+    api("/api/gyms/routines").catch(() => ({ routines: [] })),
     loadGyms(),
   ]);
+  state.assignedRoutines = assignedData.routines || [];
   state.profile = profileData.profile;
   state.workouts = workoutsData.workouts || [];
   restoreDraft();
@@ -635,12 +659,13 @@ function continueOnboarding() {
 const navigation = { key: null, rank: 0, direction: "none", exercise: 0, profileStep: 0, agendaOpen: false };
 
 function viewKey() {
+  if (state.tab === "gym") return `gym:${state.routineDraft ? "routine" : "home"}`;
   return state.tab === "train" ? `train:${state.train.stage}` : state.tab;
 }
 
 function viewRank() {
   const tabIndex = Math.max(0, appTabs().findIndex(([value]) => value === state.tab));
-  const stage = state.tab === "train" ? { choose: 0, readiness: 1, details: 1, exercises: 2 }[state.train.stage] || 0 : 0;
+  const stage = state.tab === "train" ? { choose: 0, readiness: 1, details: 1, exercises: 2 }[state.train.stage] || 0 : state.tab === "gym" && state.routineDraft ? 1 : 0;
   return tabIndex * 10 + stage;
 }
 
@@ -912,6 +937,7 @@ function renderTrain() {
     const routines = deriveRoutines();
     return `
       <div class="page-head"><div><p class="section-label">ENTRENAR</p><h1 class="page-title">¿Cómo quieres empezar?</h1><p class="muted">SETTA te muestra únicamente el siguiente paso.</p></div></div>
+      ${renderAssignedRoutines()}
       <button class="choice" data-action="new-workout"><span class="choice-icon">${icon("plus")}</span><span class="choice-text"><strong>Crear una sesión nueva</strong><small>Define el día y registra los ejercicios uno por uno.</small></span>${icon("chevron-right")}</button>
       ${routines.length ? `<section class="card accent"><p class="section-label">INICIO RÁPIDO</p><h2>Repite una rutina</h2><p class="muted">Recupera tu sesión anterior y recibe ajustes según cómo llegas hoy.</p><div class="routine-grid">${routines.map((routine, index) => routineCard(routine, index)).join("")}</div></section>` : ""}
     `;
@@ -926,7 +952,7 @@ function renderReadiness() {
   const train = state.train;
   const r = train.readiness || { energyLevel: 3, recoveryLevel: 3, issueType: "none", issueArea: "", issueNote: "" };
   return `
-    <div class="page-head"><div><p class="section-label">SETTA COACH · PASO 1 DE 2</p><h1 class="page-title">Antes de repetir ${escapeHtml(train.routine?.name || train.name)}</h1><p class="muted">Cuéntame cómo llegas para no copiar una carga sin considerar tu recuperación.</p></div></div>
+    <div class="page-head"><div><p class="section-label">SETTA COACH · PASO 1 DE 2</p><h1 class="page-title">${train.routine?.assigned ? "Antes de empezar" : "Antes de repetir"} ${escapeHtml(train.routine?.name || train.name)}</h1><p class="muted">Cuéntame cómo llegas para no copiar una carga sin considerar tu recuperación.</p></div></div>
     <section class="card form-grid">
       ${ratingField("energyLevel", "¿Cómo está tu energía?", r.energyLevel)}
       ${ratingField("recoveryLevel", "¿Cómo sientes tu recuperación?", r.recoveryLevel)}
@@ -977,7 +1003,8 @@ function renderExerciseEditor() {
     : null;
   return `
     <div class="page-head"><div><p class="section-label">${train.routine ? "PLAN PREPARADO" : "PASO 2 DE 2"}</p><h1 class="page-title">${escapeHtml(train.name)}</h1><p class="muted">Completa un ejercicio para avanzar al siguiente.</p></div></div>
-    ${train.readiness ? `<div class="notice"><strong>Rutina reutilizada con SETTA Coach.</strong> Energía ${train.readiness.energyLevel}/5 · Recuperación ${train.readiness.recoveryLevel}/5.</div>` : ""}
+    ${train.routine?.assigned && !tutorial ? `<div class="notice"><strong>Rutina de tu entrenador · ${escapeHtml(train.routine.assigned.gymName || "tu gimnasio")}.</strong> ${train.routine.assigned.notes ? `${escapeHtml(train.routine.assigned.notes)} ` : ""}Energía ${train.readiness.energyLevel}/5 · Recuperación ${train.readiness.recoveryLevel}/5.</div>`
+      : train.readiness ? `<div class="notice"><strong>Rutina reutilizada con SETTA Coach.</strong> Energía ${train.readiness.energyLevel}/5 · Recuperación ${train.readiness.recoveryLevel}/5.</div>` : ""}
     <section class="exercise-card">
       <div class="exercise-head"><div><p class="section-label">EJERCICIO ${index + 1} DE ${train.exercises.length}</p><h2>Uno a la vez</h2></div><span class="pill">${done}/${train.exercises.length} listos</span></div>
       <div class="progress-line"><span data-style="width:${((index + 1) / train.exercises.length) * 100}%"></span></div>
@@ -1157,6 +1184,10 @@ function emptyMembers() {
   return { key: null, items: [], nextOffset: 0, loading: false, error: false };
 }
 
+function emptyRoutines() {
+  return { key: null, items: [], loading: false, error: false };
+}
+
 function emptyPanel() {
   return { key: null, data: null, loading: false, error: false, loadedAt: 0 };
 }
@@ -1197,6 +1228,8 @@ async function loadGyms() {
 function selectGym(id) {
   state.gymId = id;
   state.gymMembers = emptyMembers();
+  state.gymRoutines = emptyRoutines();
+  state.routineDraft = null;
   state.gymPanel = emptyPanel();
   try { localStorage.setItem(gymStorageKey(), String(id)); } catch {}
 }
@@ -1356,7 +1389,9 @@ async function saveGymRole() {
 
 function renderGym() {
   const gym = activeGym();
+  if (state.routineDraft) return renderRoutineEditor();
   const staffGyms = state.gyms.filter(isStaff);
+  if (state.gymRoutines.key !== gym.id && !state.gymRoutines.loading) queueMicrotask(loadGymRoutines);
   if (state.gymPanel.key !== gym.id && !state.gymPanel.loading) queueMicrotask(loadGymPanel);
   if (state.gymMembers.key !== `${gym.id}:${state.gymFilter}` && !state.gymMembers.loading) queueMicrotask(() => loadGymMembers());
   const panel = state.gymPanel.key === gym.id ? state.gymPanel.data : null;
@@ -1368,6 +1403,7 @@ function renderGym() {
     ${empty ? renderInviteCard(gym) : ""}
     ${renderGymStats(panel)}
     ${renderMembersCard(gym)}
+    ${renderRoutinesCard(gym)}
     ${renderGymRecords(panel)}
     ${empty ? "" : renderInviteCard(gym)}
   `;
@@ -1428,6 +1464,214 @@ function renderMembersCard(gym) {
     ${list.error ? `<div class="notice warning list-status">No se pudo cargar la lista. <button class="inline-link" data-action="gym-members-retry">Reintentar</button></div>` : ""}
     ${list.items.length && list.nextOffset !== null ? `<button class="btn ghost full" data-action="gym-members-more" ${list.loading ? "disabled" : ""}>${list.loading ? "Cargando…" : "Cargar más"}</button>` : ""}
   </section>`;
+}
+
+async function loadGymRoutines() {
+  const gym = activeGym();
+  if (!isStaff(gym) || state.gymRoutines.loading) return;
+  const key = gym.id;
+  state.gymRoutines = { ...emptyRoutines(), key, loading: true };
+  try {
+    const { routines } = await api(`/api/gyms/${gym.id}/routines`);
+    if (state.gymRoutines.key === key) state.gymRoutines = { key, items: routines, loading: false, error: false };
+  } catch {
+    if (state.gymRoutines.key === key) state.gymRoutines = { ...state.gymRoutines, loading: false, error: true };
+  }
+  render();
+}
+
+function renderRoutinesCard(gym) {
+  const list = state.gymRoutines;
+  const rows = list.items.map((routine) => `<article class="list-item routine-row" data-key="routine:${routine.id}" data-exit="collapse"><div><strong>${escapeHtml(routine.name)}</strong><small>${routine.exercises.length} ${routine.exercises.length === 1 ? "ejercicio" : "ejercicios"} · ${routine.assignedCount ? `asignada a ${routine.assignedCount} ${routine.assignedCount === 1 ? "persona" : "personas"}` : "sin asignar"}</small></div><div class="row-actions"><button class="btn ghost" data-action="routine-assign" data-routine-id="${routine.id}">Asignar</button><button class="btn ghost icon-btn" data-action="routine-edit" data-routine-id="${routine.id}" aria-label="Editar ${escapeHtml(routine.name)}">${icon("pencil")}</button></div></article>`).join("");
+  return `<section class="card routines-card">
+    <div class="card-title-row"><div><p class="section-label">RUTINAS DEL GIMNASIO</p><h2>Plantillas para tus socios</h2></div><button class="btn secondary" data-action="routine-new">${icon("plus")}Nueva</button></div>
+    <div class="list routine-list">${rows || (list.loading || list.key !== gym.id ? '<p class="muted list-status">Cargando…</p>' : list.error ? "" : emptyState("Arma una rutina con el catálogo y asígnala a tus socios."))}</div>
+    ${list.error ? '<div class="notice warning list-status">No se pudieron cargar las rutinas. <button class="inline-link" data-action="routine-retry">Reintentar</button></div>' : ""}
+  </section>`;
+}
+
+let templateKey = 0;
+function templateExercise(item = null) {
+  templateKey += 1;
+  return { key: templateKey, slug: item?.exerciseSlug || null, query: item?.exercise || "", sets: String(item?.sets ?? 3), reps: String(item?.reps ?? 10), rir: String(item?.rir ?? 2) };
+}
+
+function openRoutineEditor(id = null) {
+  const routine = state.gymRoutines.items.find((item) => item.id === id);
+  state.routineDraft = routine
+    ? { id: routine.id, name: routine.name, notes: routine.notes, exercises: routine.exercises.map(templateExercise) }
+    : { id: null, name: "", notes: "", exercises: [templateExercise()] };
+  state.routineSuggest = null;
+  render();
+}
+
+function renderRoutineEditor() {
+  const draft = state.routineDraft;
+  return `
+    <div class="page-head"><div><p class="section-label">RUTINA DEL GIMNASIO</p><h1 class="page-title">${draft.id ? "Editar rutina" : "Nueva rutina"}</h1><p class="muted">Elige los ejercicios del catálogo y marca series, repeticiones y RIR. El Coach ajusta el peso de cada socio.</p></div></div>
+    <section class="card form-grid">
+      <label class="field">Nombre de la rutina<input data-routine-field="name" value="${escapeHtml(draft.name)}" placeholder="Ej. Fuerza A" maxlength="100" /></label>
+      <label class="field">Indicaciones (opcional)<textarea data-routine-field="notes" maxlength="500" placeholder="Ej. Calienta 10 minutos antes de empezar.">${escapeHtml(draft.notes)}</textarea></label>
+    </section>
+    ${draft.exercises.map(templateExerciseCard).join("")}
+    <button class="btn secondary full add-exercise" data-action="routine-add-exercise" ${draft.exercises.length >= 20 ? "disabled" : ""}>${icon("plus")}Añadir ejercicio</button>
+    <div class="editor-actions routine-actions"><button class="btn ghost" data-action="routine-cancel">Cancelar</button><button class="btn" data-action="routine-save">${draft.id ? "Guardar cambios" : "Guardar rutina"}</button></div>
+    ${draft.id ? `<button class="btn danger full" data-action="routine-delete">${icon("trash")}Eliminar rutina</button>` : ""}
+  `;
+}
+
+function templateExerciseCard(exercise, index) {
+  const entry = exercise.slug ? catalog.bySlug.get(exercise.slug) : null;
+  const suggestions = state.routineSuggest === index ? exerciseSuggestions(exercise.query) : [];
+  const single = state.routineDraft.exercises.length === 1;
+  return `<section class="card template-exercise" data-key="template:${exercise.key}" data-exit="collapse">
+    <div class="template-head"><p class="section-label">EJERCICIO ${index + 1}</p><button class="btn ghost icon-btn" data-action="routine-remove-exercise" data-index="${index}" aria-label="Quitar el ejercicio ${index + 1}" ${single ? "disabled" : ""}>${icon("close")}</button></div>
+    <div class="exercise-name"><label class="field">Ejercicio<input data-template="query" data-index="${index}" value="${escapeHtml(exercise.query)}" placeholder="Busca en el catálogo" autocomplete="off" /></label>${suggestions.length ? `<div class="exercise-suggestions" data-key="template-suggestions">${suggestions.map((item) => `<button type="button" data-action="routine-pick" data-index="${index}" data-slug="${item.slug}"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.group)} · ${escapeHtml(item.equipment)}</small></button>`).join("")}</div>` : ""}</div>
+    <p class="template-match ${entry || !exercise.query.trim() ? "" : "is-missing"}">${entry ? `${escapeHtml(entry.group)} · ${escapeHtml(entry.equipment)}` : exercise.query.trim() ? "Elige una opción de la lista del catálogo." : "Escribe al menos dos letras para buscar."}</p>
+    <div class="template-numbers">
+      <label class="field">Series<input data-template="sets" data-index="${index}" type="number" min="1" max="10" inputmode="numeric" value="${escapeHtml(exercise.sets)}" /></label>
+      <label class="field">Reps<input data-template="reps" data-index="${index}" type="number" min="1" max="50" inputmode="numeric" value="${escapeHtml(exercise.reps)}" /></label>
+      <label class="field">RIR<input data-template="rir" data-index="${index}" type="text" inputmode="decimal" value="${escapeHtml(exercise.rir)}" /></label>
+    </div>
+  </section>`;
+}
+
+async function saveRoutine() {
+  const draft = state.routineDraft;
+  const gym = activeGym();
+  const exercises = draft.exercises.map((exercise) => ({ exerciseSlug: exercise.slug, sets: Number(exercise.sets), reps: Number(exercise.reps), rir: Number(String(exercise.rir).replace(",", ".")) }));
+  if (!draft.name.trim()) return toast("Ponle nombre a la rutina.", "error");
+  if (exercises.some((exercise) => !exercise.exerciseSlug)) return toast("Elige cada ejercicio de la lista del catálogo.", "error");
+  if (exercises.some((exercise) => !Number.isInteger(exercise.sets) || exercise.sets < 1 || exercise.sets > 10 || !Number.isInteger(exercise.reps) || exercise.reps < 1 || exercise.reps > 50 || !Number.isFinite(exercise.rir) || exercise.rir < 0 || exercise.rir > 5)) {
+    return toast("Revisa las series (1 a 10), las repeticiones (1 a 50) y el RIR (0 a 5).", "error");
+  }
+  try {
+    const { routine } = await api(draft.id ? `/api/gyms/${gym.id}/routines/${draft.id}` : `/api/gyms/${gym.id}/routines`, { method: draft.id ? "PUT" : "POST", body: JSON.stringify({ name: draft.name, notes: draft.notes, exercises }) });
+    state.routineDraft = null;
+    state.gymRoutines = emptyRoutines();
+    if (draft.id) toast("Rutina actualizada.");
+    else {
+      toast("Rutina guardada. Elige a quién asignarla.");
+      openAssign(routine);
+    }
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function deleteRoutine() {
+  const gym = activeGym();
+  const id = state.routineDeleteId;
+  try {
+    await api(`/api/gyms/${gym.id}/routines/${id}`, { method: "DELETE" });
+    state.modal = null;
+    state.routineDraft = null;
+    state.gymRoutines = { ...state.gymRoutines, items: state.gymRoutines.items.filter((item) => item.id !== id) };
+    toast("Rutina eliminada.");
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+// Assigning works on the paginated member list, searchable by name.
+async function openAssign(routine) {
+  const gym = activeGym();
+  state.gymAssign = { routineId: routine.id, name: routine.name, query: "", items: [], nextOffset: 0, loading: true, original: new Set(), selected: new Set(), ready: false };
+  state.modal = "gym-assign";
+  render();
+  try {
+    const { userIds } = await api(`/api/gyms/${gym.id}/routines/${routine.id}/assignments`);
+    if (state.gymAssign?.routineId !== routine.id) return;
+    state.gymAssign.original = new Set(userIds);
+    state.gymAssign.selected = new Set(userIds);
+    state.gymAssign.ready = true;
+  } catch (error) {
+    toast(error.message, "error");
+  }
+  state.gymAssign.loading = false;
+  loadAssignMembers();
+}
+
+async function loadAssignMembers(more = false) {
+  const assign = state.gymAssign;
+  const gym = activeGym();
+  if (!assign || (assign.loading && more)) return;
+  const query = assign.query.trim();
+  const offset = more ? assign.nextOffset : 0;
+  if (offset === null) return;
+  assign.loading = true;
+  if (!more) assign.items = [];
+  render();
+  try {
+    const data = await api(`/api/gyms/${gym.id}/members?filter=all&limit=25&offset=${offset}&q=${encodeURIComponent(query)}`);
+    if (state.gymAssign !== assign || assign.query.trim() !== query) return;
+    assign.items = [...assign.items, ...data.members];
+    assign.nextOffset = data.nextOffset;
+  } catch (error) {
+    toast(error.message, "error");
+  }
+  assign.loading = false;
+  render();
+}
+
+let assignSearchTimer = 0;
+function searchAssignMembers(value) {
+  state.gymAssign.query = value;
+  clearTimeout(assignSearchTimer);
+  assignSearchTimer = setTimeout(() => loadAssignMembers(), 300);
+}
+
+async function saveAssignments() {
+  const assign = state.gymAssign;
+  const gym = activeGym();
+  if (!assign.ready) return;
+  const add = [...assign.selected].filter((id) => !assign.original.has(id));
+  const remove = [...assign.original].filter((id) => !assign.selected.has(id));
+  try {
+    // The API takes up to 100 changes per call.
+    for (let index = 0; index < Math.max(add.length, remove.length); index += 100) {
+      await api(`/api/gyms/${gym.id}/routines/${assign.routineId}/assignments`, { method: "PUT", body: JSON.stringify({ add: add.slice(index, index + 100), remove: remove.slice(index, index + 100) }) });
+    }
+    const count = assign.selected.size;
+    state.modal = null;
+    state.gymAssign = null;
+    state.gymRoutines = emptyRoutines();
+    toast(count ? `${assign.name} quedó asignada a ${count} ${count === 1 ? "persona" : "personas"}.` : `${assign.name} ya no está asignada a nadie.`);
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderAssignModal() {
+  const assign = state.gymAssign;
+  if (!assign) return "";
+  const changed = assign.selected.size !== assign.original.size || [...assign.selected].some((id) => !assign.original.has(id));
+  const rows = assign.items.map((member) => {
+    const selected = assign.selected.has(member.userId);
+    return `<button type="button" class="assign-row ${selected ? "active" : ""}" data-key="assign:${member.userId}" data-action="assign-toggle" data-user-id="${member.userId}" aria-pressed="${selected}"><span class="assign-check" aria-hidden="true">${selected ? icon("check") : ""}</span><span class="assign-text"><strong class="truncate">${escapeHtml(member.displayName)}</strong><small>${ROLE_LABELS[member.role]} · ${lastSessionText(member.lastWorkoutDate)}</small></span></button>`;
+  }).join("");
+  return `<div class="modal-backdrop" data-key="backdrop:gym-assign" data-exit data-dismiss><section class="modal gym-modal assign-modal" role="dialog" aria-modal="true" aria-label="Asignar rutina">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    ${sheetHead("ASIGNAR RUTINA", assign.name)}
+    <div class="modal-body assign-body">
+      <label class="field">Buscar por nombre<input data-assign="query" value="${escapeHtml(assign.query)}" placeholder="Ej. Mateo" autocomplete="off" /></label>
+      <div class="assign-list">${rows || (assign.loading ? '<p class="muted list-status">Cargando…</p>' : `<p class="muted list-status">${assign.query.trim() ? "Nadie coincide con esa búsqueda." : "Aún no se ha unido nadie."}</p>`)}</div>
+      ${assign.items.length && assign.nextOffset !== null ? `<button class="btn ghost full" data-action="assign-more" ${assign.loading ? "disabled" : ""}>${assign.loading ? "Cargando…" : "Cargar más"}</button>` : ""}
+    </div>
+    <footer class="modal-foot confirm-foot"><button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="assign-save" ${!assign.ready || !changed ? "disabled" : ""}>${assign.selected.size ? `Asignar a ${assign.selected.size}` : "Guardar"}</button></footer>
+  </section></div>`;
+}
+
+function renderRoutineDeleteModal() {
+  const routine = state.gymRoutines.items.find((item) => item.id === state.routineDeleteId);
+  return `<div class="modal-backdrop confirm-backdrop" data-key="backdrop:routine-delete" data-exit data-dismiss><section class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-label="Eliminar rutina">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    <div class="modal-body"><span class="metric-icon danger">${icon("trash")}</span><h2>¿Eliminar esta rutina?</h2><p class="muted">${routine ? `${escapeHtml(routine.name)}. ` : ""}Desaparece de Entrenar para quienes la tienen asignada. Las sesiones que ya registraron no cambian.</p></div>
+    <footer class="modal-foot confirm-foot"><button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn danger" data-action="routine-delete-confirm">Eliminar rutina</button></footer>
+  </section></div>`;
 }
 
 function lastSessionText(date) {
@@ -1516,6 +1760,8 @@ function renderGymConfirmModal() {
 
 function renderModal() {
   if (state.modal === "gym-join") return renderGymJoinModal();
+  if (state.modal === "gym-assign") return renderAssignModal();
+  if (state.modal === "routine-delete") return renderRoutineDeleteModal();
   if (state.modal === "gym-create") return renderGymCreateModal();
   if (state.modal === "gym-member") return renderGymRoleModal();
   if (state.modal === "gym-leave" || state.modal === "gym-rotate") return renderGymConfirmModal();
@@ -1844,26 +2090,58 @@ function applyRoutine() {
     toast("Indica dónde sientes la molestia.", "error");
     return;
   }
-  const latest = train.routine.latest;
-  const order = [];
-  const grouped = new Map();
-  for (const set of latest.sets || []) {
-    const key = `${set.muscleGroup}|${set.exercise}`;
-    if (!grouped.has(key)) { grouped.set(key, { exercise:set.exercise, slug:set.exerciseSlug || null, muscleGroup:set.muscleGroup, sets:[] }); order.push(key); }
-    grouped.get(key).sets.push(set);
-  }
   const hold = Boolean(state.profile?.hasLimitations) || train.readiness.energyLevel <= 2 || train.readiness.recoveryLevel <= 2 || train.readiness.issueType !== "none";
-  train.exercises = order.map((key) => {
-    const exercise = grouped.get(key);
-    const plan = coachPlan(exercise.sets, hold);
-    return { ...exercise, coach: plan.reason, sets: plan.sets.map((set) => ({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) })) };
-  });
+  if (train.routine.assigned) {
+    train.exercises = train.routine.assigned.exercises.map((item) => assignedExercise(item, hold));
+  } else {
+    const latest = train.routine.latest;
+    const order = [];
+    const grouped = new Map();
+    for (const set of latest.sets || []) {
+      const key = `${set.muscleGroup}|${set.exercise}`;
+      if (!grouped.has(key)) { grouped.set(key, { exercise:set.exercise, slug:set.exerciseSlug || null, muscleGroup:set.muscleGroup, sets:[] }); order.push(key); }
+      grouped.get(key).sets.push(set);
+    }
+    train.exercises = order.map((key) => {
+      const exercise = grouped.get(key);
+      const plan = coachPlan(exercise.sets, hold);
+      return { ...exercise, coach: plan.reason, sets: plan.sets.map((set) => ({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) })) };
+    });
+  }
   train.exerciseCount = train.exercises.length;
   train.muscleGroup = train.exercises[0]?.muscleGroup || "Pecho";
   train.stage = "exercises";
   train.activeExercise = 0;
   saveDraft();
   render();
+}
+
+// One exercise of a coach's routine, prepared from the member's last time.
+function assignedExercise(item, hold) {
+  const target = { sets: item.sets, reps: item.reps, rir: item.rir };
+  const last = exerciseHistory().get(exerciseIdentity(item.exerciseSlug, item.exercise))?.sessions.at(-1);
+  const base = { exercise: item.exercise, slug: item.exerciseSlug, muscleGroup: item.muscleGroup };
+  if (!last) {
+    return { ...base, coach: `Tu entrenador pide ${item.sets} × ${item.reps} a RIR ${formatNumber(item.rir)}. Elige un peso con el que te queden unas ${formatNumber(item.rir)} repeticiones en reserva.`, sets: Array.from({ length: item.sets }, () => ({ weight: "", reps: String(item.reps), rir: String(item.rir) })) };
+  }
+  const plan = coachPlan(last.sets, hold, target);
+  return { ...base, coach: `${plan.reason} Tu entrenador pide ${item.sets} × ${item.reps} a RIR ${formatNumber(item.rir)}.`, sets: plan.sets.map((set) => ({ weight: String(set.weight), reps: String(set.reps), rir: String(set.rir) })) };
+}
+
+function startAssignedRoutine(id) {
+  const routine = state.assignedRoutines.find((item) => String(item.id) === String(id));
+  if (!routine) return;
+  state.train = { ...emptyTrain(), stage: "readiness", name: routine.name, durationMinutes: String(state.profile?.sessionMinutes || 60), routine: { name: routine.name, assigned: routine }, readiness: { energyLevel:3, recoveryLevel:3, issueType:"none", issueArea:"", issueNote:"" } };
+  state.tab = "train";
+  render();
+}
+
+function renderAssignedRoutines() {
+  if (!state.assignedRoutines.length || state.modal === "tutorial") return "";
+  const gyms = [...new Set(state.assignedRoutines.map((routine) => routine.gymName))];
+  return `<section class="card accent assigned-routines"><p class="section-label">${escapeHtml(gyms.length === 1 ? `DE ${gyms[0].toUpperCase()}` : "DE TUS GIMNASIOS")}</p><h2>Rutinas de tu entrenador</h2><p class="muted">Tu entrenador marca ejercicios, series y RIR; el Coach ajusta el peso con tu última vez.</p>
+    <div class="assigned-grid">${state.assignedRoutines.map((routine) => `<button class="routine-card" data-key="assigned:${routine.id}" data-action="start-assigned" data-routine-id="${routine.id}"><div class="routine-head"><div><strong class="truncate">${escapeHtml(routine.name)}</strong><small class="muted">${routine.exercises.length} ${routine.exercises.length === 1 ? "ejercicio" : "ejercicios"}${gyms.length > 1 ? ` · ${escapeHtml(routine.gymName)}` : ""}</small></div><span class="pill">Asignada</span></div><div class="routine-tags">${routine.exercises.slice(0, 3).map((item) => `<span>${escapeHtml(item.exercise)}</span>`).join("")}${routine.exercises.length > 3 ? `<span>+${routine.exercises.length - 3}</span>` : ""}</div></button>`).join("")}</div>
+  </section>`;
 }
 
 function startNewWorkout() {
@@ -1971,6 +2249,19 @@ function installEvents() {
     const data = element.dataset;
     if (data.gymField) {
       state.gymForm[data.gymField] = element.value;
+    } else if (data.routineField) {
+      state.routineDraft[data.routineField] = element.value;
+    } else if (data.template) {
+      const exercise = state.routineDraft.exercises[Number(data.index)];
+      exercise[data.template] = element.value;
+      if (data.template === "query") {
+        // A name the catalog knows is linked as it is typed.
+        exercise.slug = catalog.slugByKey.get(exerciseKey(element.value)) || null;
+        state.routineSuggest = Number(data.index);
+        render();
+      }
+    } else if (data.assign) {
+      searchAssignMembers(element.value);
     } else if (data.profile) {
       state.profileDraft[data.profile] = element.value;
       if (data.profile === "rirFamiliarity") render();
@@ -2009,8 +2300,13 @@ function installEvents() {
   });
   // Exercise suggestions close when the focus moves to any other field.
   app.addEventListener("focusin", (event) => {
-    if (!state.suggestOpen || event.target.dataset.exercise === "exercise" || event.target.closest(".exercise-suggestions")) return;
-    state.suggestOpen = false;
+    if (event.target.closest(".exercise-suggestions")) return;
+    const template = event.target.dataset.template === "query" ? Number(event.target.dataset.index) : null;
+    const closeRoutine = state.routineSuggest !== null && template !== state.routineSuggest;
+    const closeExercise = state.suggestOpen && event.target.dataset.exercise !== "exercise";
+    if (!closeRoutine && !closeExercise) return;
+    if (closeRoutine) state.routineSuggest = null;
+    if (closeExercise) state.suggestOpen = false;
     render();
   });
 }
@@ -2029,6 +2325,7 @@ function revealExercise() {
 function handleAction(element) {
   const { action } = element.dataset;
   state.suggestOpen = false;
+  state.routineSuggest = null;
   if (action === "pick-exercise") {
     const item = catalog.bySlug.get(element.dataset.slug);
     Object.assign(state.train.exercises[state.train.activeExercise], { exercise: item.name, slug: item.slug, muscleGroup: item.group, coach: undefined });
@@ -2066,6 +2363,31 @@ function handleAction(element) {
   }
   if (action === "gym-role-pick") { state.gymRoleDraft = element.dataset.role; render(); }
   if (action === "gym-role-save") saveGymRole();
+  if (action === "start-assigned") startAssignedRoutine(element.dataset.routineId);
+  if (action === "routine-new") openRoutineEditor();
+  if (action === "routine-edit") openRoutineEditor(Number(element.dataset.routineId));
+  if (action === "routine-cancel") { state.routineDraft = null; render(); }
+  if (action === "routine-save") saveRoutine();
+  if (action === "routine-retry") { state.gymRoutines = emptyRoutines(); render(); }
+  if (action === "routine-add-exercise" && state.routineDraft.exercises.length < 20) { state.routineDraft.exercises.push(templateExercise()); render(); document.querySelector(`[data-template=query][data-index="${state.routineDraft.exercises.length - 1}"]`)?.focus(); }
+  if (action === "routine-remove-exercise" && state.routineDraft.exercises.length > 1) { state.routineDraft.exercises.splice(Number(element.dataset.index), 1); render(); }
+  if (action === "routine-pick") {
+    const item = catalog.bySlug.get(element.dataset.slug);
+    Object.assign(state.routineDraft.exercises[Number(element.dataset.index)], { slug: item.slug, query: item.name });
+    render();
+    document.querySelector(`[data-template=sets][data-index="${element.dataset.index}"]`)?.focus();
+  }
+  if (action === "routine-delete") { state.routineDeleteId = state.routineDraft.id; state.modal = "routine-delete"; render(); }
+  if (action === "routine-delete-confirm") deleteRoutine();
+  if (action === "routine-assign") { const routine = state.gymRoutines.items.find((item) => item.id === Number(element.dataset.routineId)); if (routine) openAssign(routine); }
+  if (action === "assign-toggle") {
+    const id = Number(element.dataset.userId);
+    if (state.gymAssign.selected.has(id)) state.gymAssign.selected.delete(id);
+    else state.gymAssign.selected.add(id);
+    render();
+  }
+  if (action === "assign-more") loadAssignMembers(true);
+  if (action === "assign-save") saveAssignments();
   if (action === "select-exercise") { state.progressExercise = element.dataset.exerciseKey; render(); }
   if (action === "open-calendar") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
   if (action === "calendar-prev") moveCalendarMonth(-1);
@@ -2187,6 +2509,10 @@ async function logout() {
   state.gymId = null;
   state.gymMembers = emptyMembers();
   state.gymPanel = emptyPanel();
+  state.gymRoutines = emptyRoutines();
+  state.routineDraft = null;
+  state.gymAssign = null;
+  state.assignedRoutines = [];
   state.modal = null;
   state.authMode = "login";
   state.train = emptyTrain();
@@ -2210,7 +2536,7 @@ function showFatalRecovery(error) {
 window.addEventListener("error", (event) => showFatalRecovery(event.error || event.message));
 window.addEventListener("unhandledrejection", (event) => showFatalRecovery(event.reason));
 window.addEventListener("keydown", (event) => {
-  const dismissable = ["calendar", "calendar-day", "confirm-delete", "gym-create", "gym-member", "gym-leave", "gym-rotate"].includes(state.modal) || (state.modal === "profile" && state.profile && !state.profileEditing);
+  const dismissable = ["calendar", "calendar-day", "confirm-delete", "gym-create", "gym-member", "gym-leave", "gym-rotate", "gym-assign", "routine-delete"].includes(state.modal) || (state.modal === "profile" && state.profile && !state.profileEditing);
   if (event.key === "Escape" && state.modal === "gym-join") dismissGymJoin();
   if (event.key === "Escape" && dismissable) { state.modal = null; render(); }
   if (event.key === "Escape" && state.modal === "tutorial") finishTutorial();

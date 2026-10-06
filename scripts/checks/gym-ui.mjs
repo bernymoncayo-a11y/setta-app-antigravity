@@ -1,5 +1,6 @@
 // Check in a headless browser at a phone viewport: joining a gym from an invite
-// link, the owner's gym tab (panel, people at risk, records, QR, roles). SETTA_SCREENSHOTS=<dir> saves
+// link, the owner's gym tab (panel, people at risk, records, QR, roles), a
+// routine built from the catalog and assigned, and the member running it. SETTA_SCREENSHOTS=<dir> saves
 // a capture of each screen.
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -159,6 +160,56 @@ try {
   expect("sin desborde horizontal", !panel.overflow);
   await shot("04-gimnasio-dueno");
 
+  // 4. A routine from the catalog, assigned to the member.
+  const routine = JSON.parse(await evaluate(`
+    const type = (element, value) => { element.focus(); element.value = value; element.dispatchEvent(new Event("input", { bubbles: true })); };
+    document.querySelector("[data-action=routine-new]").click();
+    await sleep(600);
+    const out = { title: text(".page-title") };
+    type(document.querySelector("[data-routine-field=name]"), "Fuerza A");
+    const query = document.querySelector("[data-template=query]");
+    type(query, "sentadi");
+    await sleep(200);
+    out.suggestions = [...document.querySelectorAll(".template-exercise .exercise-suggestions strong")].map((node) => node.textContent);
+    out.focusKept = document.activeElement === query;
+    [...document.querySelectorAll(".template-exercise .exercise-suggestions button")].find((button) => button.textContent.includes("Sentadilla con barra")).click();
+    await sleep(200);
+    out.picked = document.querySelector("[data-template=query]").value;
+    out.match = text(".template-match");
+    type(document.querySelector("[data-template=sets]"), "4");
+    type(document.querySelector("[data-template=reps]"), "6");
+    document.querySelector("[data-action=routine-add-exercise]").click();
+    await sleep(300);
+    type(document.querySelector("[data-template=query][data-index='1']"), "Press banca");
+    await sleep(200);
+    out.alias = document.querySelectorAll(".template-match")[1].textContent;
+    type(document.querySelector("[data-template=reps][data-index='1']"), "8");
+    out.overflow = document.documentElement.scrollWidth > innerWidth;
+    return JSON.stringify(out);
+  `));
+  await shot("06-rutina-editor");
+  const assigned = JSON.parse(await evaluate(`
+    document.querySelector("[data-action=routine-save]").click();
+    await sleep(1500);
+    const out = { sheet: text(".assign-modal h2"), rows: [...document.querySelectorAll(".assign-row strong")].map((node) => node.textContent) };
+    [...document.querySelectorAll(".assign-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)})).click();
+    await sleep(200);
+    out.button = text("[data-action=assign-save]");
+    return JSON.stringify(out);
+  `));
+  await shot("07-asignar");
+  const afterAssign = JSON.parse(await evaluate(`
+    document.querySelector("[data-action=assign-save]").click();
+    await sleep(1500);
+    return JSON.stringify({ toast: text("#toast"), row: text(".routine-row small") });
+  `));
+  expect("editor de rutina con sugerencias del catálogo", routine.title === "Nueva rutina" && routine.suggestions.includes("Sentadilla con barra") && routine.focusKept, routine.suggestions.join(", "));
+  expect("elegir una sugerencia enlaza el ejercicio", routine.picked === "Sentadilla con barra" && routine.match.startsWith("Piernas"), routine.match);
+  expect("un alias escrito a mano también se enlaza", routine.alias.startsWith("Pecho"), routine.alias);
+  expect("el editor no desborda", !routine.overflow);
+  expect("al guardar se abre la hoja para asignar", assigned.sheet === "Fuerza A" && assigned.rows.includes(member.displayName) && assigned.button === "Asignar a 1", JSON.stringify(assigned));
+  expect("asignar actualiza la lista de rutinas", /asignada a 1/.test(afterAssign.toast) && afterAssign.row === "2 ejercicios · asignada a 1 persona", `${afterAssign.toast} · ${afterAssign.row}`);
+
   const role = JSON.parse(await evaluate(`
     [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)})).click();
     await sleep(500);
@@ -183,8 +234,49 @@ try {
   expect("el dueño nombra entrenador al socio", /ahora es entrenador/.test(saved.toast) && saved.row?.includes("Entrenador"), saved.toast);
   expect("el panel se recalcula: un entrenador ya no cuenta como socio", saved.stats[0] === "0", saved.stats.join(" | "));
   expect("el filtro Equipo muestra dueño y entrenador", saved.staff.length === 2 && saved.staff.includes(member.displayName), saved.staff.join(", "));
+  // 5. The member runs the routine with the regular editor and the Coach.
+  await evaluate(`await fetch("/api/auth/logout", { method: "POST" }); await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ email: member.email, password: member.password })}) });`);
+  await go(APP);
+  const run = JSON.parse(await evaluate(`
+    const type = (element, value) => { element.focus(); element.value = value; element.dispatchEvent(new Event("input", { bubbles: true })); };
+    document.querySelector(".mobile-nav [data-tab=train]").click();
+    await sleep(700);
+    const out = { section: text(".assigned-routines h2"), card: text(".assigned-routines .routine-card strong") };
+    window.scrollTo(0, 0);
+    return JSON.stringify(out);
+  `));
+  await shot("08-entrenar-asignada");
+  const prepared = JSON.parse(await evaluate(`
+    const type = (element, value) => { element.focus(); element.value = value; element.dispatchEvent(new Event("input", { bubbles: true })); };
+    document.querySelector("[data-action=start-assigned]").click();
+    await sleep(600);
+    const out = { readiness: text(".page-title") };
+    document.querySelector("[data-action=apply-routine]").click();
+    await sleep(700);
+    const sets = () => [...document.querySelectorAll(".set-row")].map((row) => [...row.querySelectorAll("input")].map((input) => input.value).join("x"));
+    out.first = { name: document.querySelector("[data-exercise=exercise]").value, sets: sets(), note: text(".coach-note"), notice: text(".view-shell > .notice") };
+    for (const input of document.querySelectorAll("[data-set=weight]")) type(input, "60");
+    document.querySelector("[data-action=next-exercise]").click();
+    await sleep(600);
+    out.second = { name: document.querySelector("[data-exercise=exercise]").value, sets: sets(), note: text(".coach-note") };
+    return JSON.stringify(out);
+  `));
+  await shot("09-rutina-coach");
+  const finished = JSON.parse(await evaluate(`
+    document.querySelector("[data-action=save-workout]").click();
+    await sleep(1500);
+    const workouts = (await (await fetch("/api/workouts")).json()).workouts;
+    return JSON.stringify({ toast: text("#toast"), saved: workouts[0].name + ":" + workouts[0].sets.length, fatal: document.body.innerText.includes("Necesitamos recargar") });
+  `));
+  expect("Entrenar muestra la rutina del entrenador", run.section === "Rutinas de tu entrenador" && run.card === "Fuerza A", JSON.stringify(run));
+  expect("pasa por el chequeo de cómo llega", prepared.readiness === "Antes de empezar Fuerza A", prepared.readiness);
+  expect("sin historial: series y repeticiones del entrenador, peso en blanco", prepared.first.name === "Sentadilla con barra" && JSON.stringify(prepared.first.sets) === JSON.stringify(["x6x2", "x6x2", "x6x2", "x6x2"]) && /pide 4 × 6/.test(prepared.first.note), `${prepared.first.sets.join(" , ")} · ${prepared.first.note}`);
+  expect("aviso de la rutina del entrenador", prepared.first.notice?.startsWith(`Rutina de tu entrenador · ${gym.name}`), prepared.first.notice);
+  expect("con historial: el Coach pone el peso de la última vez", prepared.second.name === "Press de banca con barra" && JSON.stringify(prepared.second.sets) === JSON.stringify(["75x8x2", "75x8x2", "75x8x2"]) && /Repite el peso/.test(prepared.second.note), `${prepared.second.sets.join(" , ")} · ${prepared.second.note}`);
+  expect("se guarda como una sesión normal", /Fuerza A confirmado: 7 series/.test(finished.toast) && finished.saved === "Fuerza A:7", `${finished.toast} · ${finished.saved}`);
+
   const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));
-  expect("sin pantalla de error ni errores en consola", !saved.fatal && errors.length === 0, errors.join(" || "));
+  expect("sin pantalla de error ni errores en consola", !saved.fatal && !finished.fatal && errors.length === 0, errors.join(" || "));
 } finally {
   socket.close();
   browser.kill();

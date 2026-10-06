@@ -784,12 +784,26 @@ async function handleGyms(request, env, url, user) {
     return null;
   }
   if (url.pathname === "/api/gyms/join" && method === "POST") return joinGym(request, env, user.id);
+  // The routines assigned to the signed-in user, from every gym they belong to.
+  if (url.pathname === "/api/gyms/routines" && method === "GET") return listAssignedRoutines(env, user.id);
 
-  const match = url.pathname.match(/^\/api\/gyms\/(\d+)\/([a-z]+)(?:\/(\d+))?$/);
+  const match = url.pathname.match(/^\/api\/gyms\/(\d+)\/([a-z]+)(?:\/(\d+)(?:\/([a-z]+))?)?$/);
   if (!match) return null;
   const gymId = Number(match[1]);
   const section = match[2];
   const itemId = match[3] ? Number(match[3]) : null;
+  const action = match[4] || null;
+
+  if (section === "routines") {
+    if (itemId === null && method === "GET") return listGymRoutines(env, user.id, gymId);
+    if (itemId === null && method === "POST") return saveGymRoutine(request, env, user.id, gymId, null);
+    if (itemId !== null && !action && method === "PUT") return saveGymRoutine(request, env, user.id, gymId, itemId);
+    if (itemId !== null && !action && method === "DELETE") return deleteGymRoutine(env, user.id, gymId, itemId);
+    if (itemId !== null && action === "assignments" && method === "GET") return listRoutineAssignments(env, user.id, gymId, itemId);
+    if (itemId !== null && action === "assignments" && method === "PUT") return updateRoutineAssignments(request, env, user.id, gymId, itemId);
+    return null;
+  }
+  if (action) return null;
 
   if (section === "dashboard" && itemId === null && method === "GET") return gymDashboard(env, user.id, gymId);
   if (section === "members" && itemId === null && method === "GET") return listGymMembers(env, user.id, gymId, url.searchParams);
@@ -903,10 +917,16 @@ async function leaveGym(env, userId, gymId) {
   if (access.role === "owner" && !(await hasAnotherOwner(env, gymId, userId))) {
     return json({ error: "Nombra a otro dueño antes de salir del gimnasio." }, 409);
   }
-  await env.SETTA_DB.prepare(
-    `UPDATE gym_members SET status = 'left', updated_at = CURRENT_TIMESTAMP
-     WHERE gym_id = ? AND user_id = ?`,
-  ).bind(gymId, userId).run();
+  await env.SETTA_DB.batch([
+    env.SETTA_DB.prepare(
+      `UPDATE gym_members SET status = 'left', updated_at = CURRENT_TIMESTAMP
+       WHERE gym_id = ? AND user_id = ?`,
+    ).bind(gymId, userId),
+    env.SETTA_DB.prepare(
+      `DELETE FROM gym_routine_assignments
+       WHERE user_id = ? AND routine_id IN (SELECT id FROM gym_routines WHERE gym_id = ?)`,
+    ).bind(userId, gymId),
+  ]);
   return json({ ok: true });
 }
 
@@ -1028,7 +1048,7 @@ async function gymDashboard(env, userId, gymId) {
     records: records.results.map((row) => ({
       userId: row.user_id,
       displayName: row.display_name,
-      exercise: exerciseNameBySlug.get(row.exercise_key) || row.exercise,
+      exercise: exerciseBySlug.get(row.exercise_key)?.name || row.exercise,
       best: Math.round(row.best * 10) / 10,
       previous: Math.round(row.previous * 10) / 10,
     })),
@@ -1042,12 +1062,16 @@ async function listGymMembers(env, userId, gymId, params) {
   const { limit, offset } = pageParams(params);
   const { today, weekStart, weekEnd, riskDate } = gymCalendar();
   const filter = params.get("filter");
+  // ?8 narrows by name; an empty search matches everyone.
+  const search = `%${String(params.get("q") || "").trim().slice(0, 60).replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
   // Members at risk: the longest absent first. Everyone else: by name.
-  const where = filter === "risk" ? "WHERE role = 'member' AND at_risk" : filter === "staff" ? "WHERE role IN ('owner', 'coach')" : "";
+  const where = filter === "risk" ? "role = 'member' AND at_risk" : filter === "staff" ? "role IN ('owner', 'coach')" : "1";
   const order = filter === "risk" ? "COALESCE(last_date, date(joined_at)), user_id" : "display_name COLLATE NOCASE, user_id";
   const rows = await env.SETTA_DB.prepare(
-    `SELECT * FROM (SELECT *, ${AT_RISK} AS at_risk FROM (${GYM_ROSTER})) ${where} ORDER BY ${order} LIMIT ?6 OFFSET ?7`,
-  ).bind(gymId, today, weekStart, weekEnd, riskDate, limit + 1, offset).all();
+    `SELECT * FROM (SELECT *, ${AT_RISK} AS at_risk FROM (${GYM_ROSTER}))
+     WHERE ${where} AND display_name LIKE ?8 ESCAPE '\\'
+     ORDER BY ${order} LIMIT ?6 OFFSET ?7`,
+  ).bind(gymId, today, weekStart, weekEnd, riskDate, limit + 1, offset, search).all();
   const members = rows.results.slice(0, limit).map((row) => ({
     userId: row.user_id,
     displayName: row.display_name,
@@ -1059,6 +1083,165 @@ async function listGymMembers(env, userId, gymId, params) {
     atRisk: row.role === "member" && Boolean(row.at_risk),
   }));
   return json({ members, nextOffset: rows.results.length > limit ? offset + limit : null });
+}
+
+const MAX_ROUTINES_PER_GYM = 50;
+const MAX_ROUTINE_EXERCISES = 20;
+
+async function listGymRoutines(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT r.*, (SELECT COUNT(*) FROM gym_routine_assignments a
+       JOIN gym_members gm ON gm.user_id = a.user_id AND gm.gym_id = r.gym_id AND gm.status = 'active'
+       WHERE a.routine_id = r.id) AS assigned_count
+     FROM gym_routines r WHERE r.gym_id = ? ORDER BY r.updated_at DESC, r.id DESC`,
+  ).bind(gymId).all();
+  return json({ routines: await withRoutineExercises(env, rows.results) });
+}
+
+async function listAssignedRoutines(env, userId) {
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT r.*, g.name AS gym_name, a.assigned_at FROM gym_routine_assignments a
+     JOIN gym_routines r ON r.id = a.routine_id
+     JOIN gym_members gm ON gm.gym_id = r.gym_id AND gm.user_id = a.user_id AND gm.status = 'active'
+     JOIN gyms g ON g.id = r.gym_id
+     WHERE a.user_id = ?
+     ORDER BY a.assigned_at DESC, r.id DESC
+     LIMIT 50`,
+  ).bind(userId).all();
+  return json({ routines: await withRoutineExercises(env, rows.results) });
+}
+
+async function saveGymRoutine(request, env, userId, gymId, routineId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const routine = validateRoutine(await readJson(request));
+  if (routine.error) return json({ error: routine.error }, 400);
+
+  let id = routineId;
+  const statements = [];
+  if (id === null) {
+    const count = await env.SETTA_DB.prepare("SELECT COUNT(*) AS total FROM gym_routines WHERE gym_id = ?").bind(gymId).first();
+    if (count.total >= MAX_ROUTINES_PER_GYM) return json({ error: `Un gimnasio guarda hasta ${MAX_ROUTINES_PER_GYM} rutinas.` }, 409);
+    id = Number(`${Date.now()}${String(crypto.getRandomValues(new Uint16Array(1))[0] % 1000).padStart(3, "0")}`);
+    statements.push(env.SETTA_DB.prepare(
+      "INSERT INTO gym_routines (id, gym_id, name, notes, created_by_user_id) VALUES (?, ?, ?, ?, ?)",
+    ).bind(id, gymId, routine.name, routine.notes, userId));
+  } else {
+    const owned = await env.SETTA_DB.prepare("SELECT id FROM gym_routines WHERE id = ? AND gym_id = ?").bind(id, gymId).first();
+    if (!owned) return json({ error: "Rutina no encontrada." }, 404);
+    statements.push(
+      env.SETTA_DB.prepare(
+        "UPDATE gym_routines SET name = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND gym_id = ?",
+      ).bind(routine.name, routine.notes, id, gymId),
+      env.SETTA_DB.prepare("DELETE FROM gym_routine_exercises WHERE routine_id = ?").bind(id),
+    );
+  }
+  routine.exercises.forEach((exercise, position) => statements.push(env.SETTA_DB.prepare(
+    `INSERT INTO gym_routine_exercises (routine_id, position, exercise_slug, exercise, muscle_group, sets, reps, rir)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(id, position, exercise.slug, exercise.name, exercise.group, exercise.sets, exercise.reps, exercise.rir)));
+  await env.SETTA_DB.batch(statements);
+
+  const saved = await env.SETTA_DB.prepare("SELECT *, 0 AS assigned_count FROM gym_routines WHERE id = ? AND gym_id = ?").bind(id, gymId).first();
+  const [serialized] = await withRoutineExercises(env, [saved]);
+  return json({ routine: serialized }, routineId === null ? 201 : 200);
+}
+
+async function deleteGymRoutine(env, userId, gymId, routineId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const result = await env.SETTA_DB.prepare("DELETE FROM gym_routines WHERE id = ? AND gym_id = ?").bind(routineId, gymId).run();
+  if (!result.meta.changes) return json({ error: "Rutina no encontrada." }, 404);
+  return json({ ok: true });
+}
+
+async function listRoutineAssignments(env, userId, gymId, routineId) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT a.user_id FROM gym_routine_assignments a
+     JOIN gym_routines r ON r.id = a.routine_id AND r.gym_id = ?
+     JOIN gym_members gm ON gm.gym_id = r.gym_id AND gm.user_id = a.user_id AND gm.status = 'active'
+     WHERE a.routine_id = ?`,
+  ).bind(gymId, routineId).all();
+  return json({ userIds: rows.results.map((row) => row.user_id) });
+}
+
+async function updateRoutineAssignments(request, env, userId, gymId, routineId) {
+  const body = await readJson(request);
+  const ids = (value) => (Array.isArray(value) ? [...new Set(value.map(Number))] : []);
+  const add = ids(body.add);
+  const remove = ids(body.remove).filter((id) => !add.includes(id));
+  if (add.length > 100 || remove.length > 100 || remove.some((id) => !Number.isSafeInteger(id))) return json({ error: "Socios inválidos." }, 400);
+  // Only people of this gym can receive one of its routines.
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF, memberIds: add });
+  if (access instanceof Response) return access;
+  const routine = await env.SETTA_DB.prepare("SELECT id FROM gym_routines WHERE id = ? AND gym_id = ?").bind(routineId, gymId).first();
+  if (!routine) return json({ error: "Rutina no encontrada." }, 404);
+
+  const statements = add.map((memberId) => env.SETTA_DB.prepare(
+    `INSERT INTO gym_routine_assignments (routine_id, user_id, assigned_by_user_id) VALUES (?, ?, ?)
+     ON CONFLICT(routine_id, user_id) DO NOTHING`,
+  ).bind(routineId, memberId, userId));
+  if (remove.length) {
+    statements.push(env.SETTA_DB.prepare(
+      `DELETE FROM gym_routine_assignments WHERE routine_id = ? AND user_id IN (${remove.map(() => "?").join(",")})`,
+    ).bind(routineId, ...remove));
+  }
+  if (statements.length) await env.SETTA_DB.batch(statements);
+  return listRoutineAssignments(env, userId, gymId, routineId);
+}
+
+async function withRoutineExercises(env, routines) {
+  if (!routines.length) return [];
+  const exercises = await env.SETTA_DB.prepare(
+    `SELECT * FROM gym_routine_exercises WHERE routine_id IN (${routines.map(() => "?").join(",")})
+     ORDER BY routine_id, position`,
+  ).bind(...routines.map((routine) => routine.id)).all();
+  const grouped = new Map();
+  for (const row of exercises.results) {
+    if (!grouped.has(row.routine_id)) grouped.set(row.routine_id, []);
+    grouped.get(row.routine_id).push({
+      exerciseSlug: row.exercise_slug,
+      exercise: row.exercise,
+      muscleGroup: row.muscle_group,
+      sets: row.sets,
+      reps: row.reps,
+      rir: row.rir,
+    });
+  }
+  return routines.map((row) => ({
+    id: row.id,
+    gymId: row.gym_id,
+    gymName: row.gym_name ?? null,
+    name: row.name,
+    notes: row.notes,
+    exercises: grouped.get(row.id) || [],
+    assignedCount: row.assigned_count ?? null,
+    assignedAt: row.assigned_at ?? null,
+    updatedAt: row.updated_at,
+  }));
+}
+
+function validateRoutine(body) {
+  const routine = {
+    name: String(body.name ?? "").replace(/\s+/g, " ").trim(),
+    notes: String(body.notes ?? "").trim(),
+    exercises: Array.isArray(body.exercises) ? body.exercises.map((item) => {
+      const entry = exerciseBySlug.get(String(item?.exerciseSlug || ""));
+      return { slug: entry?.slug, name: entry?.name, group: entry?.group, sets: Number(item?.sets), reps: Number(item?.reps), rir: Number(item?.rir) };
+    }) : [],
+  };
+  if (!routine.name || routine.name.length > 100) routine.error = "El nombre de la rutina debe tener entre 1 y 100 caracteres.";
+  else if (routine.notes.length > 500) routine.error = "Las indicaciones admiten hasta 500 caracteres.";
+  else if (!routine.exercises.length || routine.exercises.length > MAX_ROUTINE_EXERCISES) routine.error = `Una rutina lleva entre 1 y ${MAX_ROUTINE_EXERCISES} ejercicios.`;
+  else if (routine.exercises.some((exercise) => !exercise.slug)) routine.error = "Elige cada ejercicio de la lista del catálogo.";
+  else if (routine.exercises.some((exercise) => !integerIn(exercise.sets, 1, 10) || !integerIn(exercise.reps, 1, 50) || !numberIn(exercise.rir, 0, 5))) {
+    routine.error = "Revisa las series (1 a 10), las repeticiones (1 a 50) y el RIR (0 a 5).";
+  }
+  return routine;
 }
 
 async function gymResponse(env, userId, gymId, status = 200) {
@@ -1232,10 +1415,10 @@ function serializeWorkout(row, sets) {
 // no slug stored and are matched by name when they are read.
 const exerciseSlugs = new Set();
 const exerciseSlugByKey = new Map();
-const exerciseNameBySlug = new Map();
+const exerciseBySlug = new Map();
 for (const item of exerciseCatalog) {
   exerciseSlugs.add(item.slug);
-  exerciseNameBySlug.set(item.slug, item.name);
+  exerciseBySlug.set(item.slug, item);
   for (const label of [item.name, ...item.aliases]) {
     const key = exerciseKey(label);
     if (key && !exerciseSlugByKey.has(key)) exerciseSlugByKey.set(key, item.slug);
