@@ -1,6 +1,6 @@
 # Mercado y hoja de ruta de SETTA
 
-Actualizado: 6 de octubre de 2026 (gimnasios). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
+Actualizado: 6 de octubre de 2026 (fase 0: descanso, libras y límite de intentos). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
 
 ## Objetivo
 
@@ -128,6 +128,8 @@ Lo que diferencia:
 Lo que tiene, según el código:
 
 - Registro guiado de un ejercicio a la vez, con pesos decimales, borrador recuperable y edición posterior.
+- Temporizador de descanso de 1, 1,5, 2 o 3 minutos, que sigue contando al cambiar de pestaña y avisa al terminar.
+- Pesos en kilos o en libras según el perfil; la base guarda kilos y el Coach sube en pasos de libras.
 - RIR por serie, explicado para quien no lo conoce.
 - Catálogo de 106 ejercicios con alias, grupo muscular y autocompletado; un nombre desconocido sigue valiendo como texto libre.
 - Fuerza por ejercicio (1RM estimado, récord y evolución), series semanales por grupo muscular y aviso de récord al guardar.
@@ -142,11 +144,11 @@ Lo que tiene, según el código:
 
 Lo que falta para competir:
 
-- **Sin temporizador de descanso** ni imagen o vídeo de cada ejercicio.
+- **Sin imagen ni vídeo de cada ejercicio.**
 - **El Coach no conversa ni revisa la semana por su cuenta.** Ver «Coach con IA».
 - **Sin peso corporal ni medidas en el tiempo**; el perfil guarda un único valor.
-- **Solo español, kilos y hora de Ecuador.** El idioma (`es-EC`) y la zona horaria (`America/Guayaquil`) están fijos en `public/app.js`.
-- **Cuenta incompleta para vender:** sin recuperación de contraseña, verificación de correo ni límite de intentos (ya anotado en `docs/SECURITY.md`), y sin términos, política de privacidad ni exportación o borrado de datos.
+- **Solo español y hora de Ecuador.** El idioma (`es-EC`) y la zona horaria (`America/Guayaquil`) están fijos en `public/app.js`.
+- **Cuenta incompleta para vender:** hay límite de intentos en el acceso y en los códigos de invitación, pero no recuperación de contraseña ni verificación de correo (esperan a elegir un proveedor de correo), ni términos, política de privacidad, exportación o borrado de datos.
 
 ## Propuesta de producto
 
@@ -181,10 +183,10 @@ Riesgos:
 | 0.2 | Métricas del socio: récords, 1RM estimado, series semanales por grupo muscular, gráfico por ejercicio | Hevy, Fitbod | `app.js` | Mediano | Hecho |
 | 0.3 | «La vez anterior» al registrar, con la sugerencia del Coach | Strong, Hevy | Editor | Mediano | Hecho |
 | 0.4 | Coach por reglas: progresión según RIR y avisos de la semana | Alpha Progression, RP Hypertrophy | `app.js` | Mediano | Hecho |
-| 0.5 | Recuperación de contraseña y límite de intentos | Requisito del piloto | Worker, proveedor de correo | Mediano | Pendiente |
+| 0.5 | Recuperación de contraseña y límite de intentos (hecho el límite; la recuperación espera al proveedor de correo) | Requisito del piloto | Worker, proveedor de correo | Mediano | Hecho en parte |
 | 0.6 | Historial paginado y plan de pago de Cloudflare | Requisito del piloto | Worker, `app.js` | Mediano | Pendiente |
-| 0.7 | Libras, si los gimnasios piloto las usan | Requisito del piloto | Perfil, formato | Mediano | Pendiente |
-| 0.8 | Temporizador de descanso | Strong, Hevy | Editor | Pequeño | Pendiente |
+| 0.7 | Libras como preferencia del perfil (falta confirmar qué usan los gimnasios de Quito) | Requisito del piloto | Perfil, formato | Mediano | Hecho |
+| 0.8 | Temporizador de descanso | Strong, Hevy | Editor | Pequeño | Hecho |
 | 0.9 | Peso corporal y medidas en el tiempo | JEFIT, Tecnofit | Migración, perfil, progreso | Mediano | Pendiente |
 
 ### Fase 1: gimnasio (producto mínimo vendible)
@@ -277,5 +279,6 @@ Consultadas el 5 de octubre de 2026. Varias comparativas son blogs de los propio
 ## Registro de cambios
 
 - 5 oct 2026: primera versión. Tres familias de competidores, cifras de mercado, inventario de SETTA y hoja de ruta en cuatro fases.
+- 6 oct 2026 (fase 0): hechos el 0.8 (temporizador de descanso) y el 0.7 (libras, migración 0007), y el límite de intentos del 0.5 (migración 0008). La recuperación de contraseña espera a elegir un proveedor de correo. El 0.6 queda para rediseñarlo con el plan de pago de Cloudflare.
 - 6 oct 2026 (gimnasios): hechos los puntos 1.1 a 1.3 y el nombre y color del 1.4. Migraciones 0005 (gimnasios y miembros) y 0006 (rutinas). Falta el logo del gimnasio, probarlo en un iPhone y en la PWA instalada, y validarlo con el dueño y los entrenadores del primer piloto.
 - 6 oct 2026: plan de pilotos en Quito (dos gimnasios de musculación, 3.000 y 6.000 usuarios). Hechos los puntos 0.1 a 0.4: catálogo, métricas, «la vez anterior» y Coach por reglas. Diseño y costes del Coach con IA. El inglés pasa a la fase 3.

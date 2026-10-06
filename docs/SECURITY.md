@@ -13,17 +13,18 @@
 - El frontend escapa todo texto procedente de usuarios antes de insertarlo en HTML.
 - El Worker se ejecuta antes que los archivos estáticos (`assets.run_worker_first`), así que todos se sirven con CSP, `frame-ancestors 'none'`, `nosniff` y permisos de cámara, micrófono y ubicación desactivados. La CSP todavía permite atributos `style` en línea, aunque las plantillas de `app.js` ya no los usan; los bloques `<style>` y los scripts en línea siguen bloqueados.
 - El service worker nunca almacena en caché las respuestas de `/api/`.
+- Límite de intentos (`RATE_LIMITS` en `src/worker.js`, tabla `rate_limits`, migración 0008): fallos de inicio de sesión por correo (5 en 15 min) y por IP (50 en 15 min), registros por IP (60 por hora) y códigos de invitación que fallan por IP (20 en 15 min) y por cuenta al unirse (10 en 15 min). Pasado el límite la ruta responde 429 con `Retry-After`. La IP es `CF-Connecting-IP`; correo, IP y cuenta se guardan como SHA-256, nunca en claro. Los límites por IP dejan margen porque los socios de un gimnasio suelen compartir su Wi-Fi. `scripts/checks/rate-limit.mjs` lo comprueba.
 
 ## Trabajo pendiente de seguridad
 
-1. Añadir límite de intentos para registro e inicio de sesión.
-2. Activar verificación de correo y recuperación de contraseña.
+1. Hecho: límite de intentos en registro e inicio de sesión. Revisar las cifras tras el primer piloto (un alta masiva en el Wi-Fi del gimnasio cuenta como una sola IP).
+2. Activar verificación de correo y recuperación de contraseña. Depende de elegir un proveedor de correo y guardar su clave como secreto de Cloudflare.
 3. Revisar el flujo de importación con una copia no productiva de los datos.
 4. Hacer una prueba multiusuario: ningún ID de Bernardo debe devolver datos de José Andrés o de su papá.
 5. Confirmar que los backups de D1 estén habilitados.
 6. Revisar dependencias y ejecutar análisis de seguridad antes de cada despliegue.
 7. Añadir Google OAuth únicamente después de validar el acceso por correo.
-8. Limitar los intentos en `GET /api/gyms/invite` y `POST /api/gyms/join`. Hoy el código de 8 caracteres (unos 10¹² valores) es la única barrera para adivinar el nombre de un gimnasio o unirse sin invitación; el dueño puede renovarlo.
+8. Hecho: límite de intentos en `GET /api/gyms/invite` y `POST /api/gyms/join`. El código de 8 caracteres (unos 10¹² valores) sigue siendo la barrera para unirse sin invitación, ahora con 20 fallos por IP y 10 por cuenta cada 15 minutos; el dueño puede renovarlo.
 9. Revisar con un abogado el texto que acepta el socio al unirse a un gimnasio y la política de privacidad (ley de protección de datos de Ecuador).
 10. Retirar `'unsafe-inline'` de la CSP en `src/worker.js`: `public/app.js` ya aplica los estilos dinámicos con `setProperty()`, así que solo falta el cambio en el Worker y probarlo en un iPhone.
 
