@@ -59,4 +59,5 @@ No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` co
 - `docs/MIGRATION.md`: vínculo de cuentas y migración desde Sites.
 - `docs/SECURITY.md`: controles y riesgos abiertos.
 - `docs/SITES_API_CONTRACT.md`: contrato histórico de la demo.
+- `docs/PRODUCT_ROADMAP.md`: análisis de competidores, propuesta para vender SETTA a gimnasios independientes y hoja de ruta por fases. Es un documento vivo: actualízalo al investigar una app o al empezar o terminar un punto de la hoja de ruta.
 - Figma «SETTA · Sistema de diseño» (`https://www.figma.com/design/X1wr5oQxnUZGDofmsQi5OF`): colección de variables `SETTA` y estilos de texto `SETTA/*` que reflejan los tokens de `styles.css`; cada variable lleva su nombre CSS. Los estilos usan Inter porque SF Pro no está disponible al escribir desde el conector. Si cambias un token en el código, cámbialo también allí.
