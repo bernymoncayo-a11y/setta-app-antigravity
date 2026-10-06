@@ -11,7 +11,7 @@ Actualizado: 1 de octubre de 2026. Este documento resume decisiones y trabajo de
 | Demo/respaldo anterior | ChatGPT Sites; copia de activos en `recovery/sites-production/` |
 | Despliegue | Push a `source-migration` → GitHub Actions → Cloudflare Workers + D1 |
 
-El checkout local usado en ChatGPT se llama `main`, pero sus últimos cambios se publicaron como commits equivalentes en `source-migration`. Al clonar desde GitHub usa explícitamente esa rama. No supongas que el `main` remoto tiene la interfaz reciente.
+El checkout local usado en ChatGPT se llama `main`, pero sus últimos cambios se publicaron como commits equivalentes en `source-migration`, que es la rama predeterminada del repositorio. El `main` remoto solo guarda puntos de control (bundles de Git) y no tiene la interfaz reciente. En un clon anterior a ese cambio, `git remote set-head origin --auto` actualiza `origin/HEAD`.
 
 ## Objetivo de producto
 
