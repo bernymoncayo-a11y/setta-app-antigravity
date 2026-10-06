@@ -63,6 +63,16 @@ Verificado en Chromium sin interfaz a 390×844 con `scripts/checks/gym-isolation
 
 Verificado en Chromium sin interfaz a 390×844 con `scripts/checks/rest-timer.mjs`, `units.mjs` y `rate-limit.mjs`, además de las comprobaciones anteriores. Falta Safari y la PWA instalada en iPhone (sobre todo el temporizador con la pantalla bloqueada).
 
+## Recuperación de contraseña (6 de octubre de 2026)
+
+En «Entrar» aparece «¿Olvidaste tu contraseña?». La persona escribe su correo, recibe un enlace de un solo uso que caduca en 60 minutos y, al abrirlo, elige la contraseña nueva; al guardarla entra y se cierran sus otras sesiones. La respuesta es la misma haya cuenta o no. Detalle y límites en `docs/SECURITY.md`.
+
+El correo sale por Resend (plan gratuito: 3.000 correos al mes, 100 al día) porque funciona con el plan gratuito de Workers y sin tocar `wrangler.jsonc`; Cloudflare Email Service sigue en beta y exige el plan de pago. Cambiar de proveedor es reescribir `sendMail()`.
+
+**Está apagada en producción.** Sin los secretos `RESEND_API_KEY` y `MAIL_FROM` el Worker responde `passwordRecovery: false` y la app no muestra el enlace. Para activarla, Bernardo necesita: un dominio propio, verificarlo en Resend (registros DNS), crear una clave de API allí y guardar los dos valores como secretos del Worker en el panel de Cloudflare. Con secretos, el siguiente despliegue no los borra.
+
+Verificado en Chromium sin interfaz a 390×844 con `scripts/checks/password-reset.mjs`, contra un servidor local que hace de proveedor de correo. No se ha enviado ningún correo real ni se ha probado en Safari o en la PWA instalada. En iPhone el enlace del correo se abre en Safari, no en la PWA: la contraseña se cambia allí y después se entra en la app instalada con la nueva. Las pantallas no están en Figma (conector sin llamadas este mes).
+
 ## Decisiones y pendientes
 
 - La versión de Sites permanece como demo/respaldo. Hay código para preparar y reclamar una transferencia vinculada a la cuenta autenticada, pero verifica por usuario qué perfiles, sesiones y series llegaron antes de declarar la migración completa. Evita duplicados y compara conteos. No vuelques datos personales en el repositorio.
