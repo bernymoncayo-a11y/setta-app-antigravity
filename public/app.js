@@ -6,6 +6,12 @@ const tabs = [
   ["progress", "Progreso", "trend"],
   ["history", "Historial", "list"],
 ];
+const GYM_TAB = ["gym", "Gimnasio", "users"];
+
+// The owner and the coaches of the active gym get a fifth tab with its panel.
+function appTabs() {
+  return isStaff(activeGym()) ? [...tabs, GYM_TAB] : tabs;
+}
 
 const iconPaths = {
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1H10v-6h4v6h3.5a1 1 0 0 0 1-1V9.5"/>',
@@ -25,6 +31,10 @@ const iconPaths = {
   flame: '<path d="M12 3c1 3.5 5 5.2 5 10a5 5 0 0 1-10 0c0-1.7.7-3 1.6-4 .3 1.6 1.2 2.4 2 2.6C10 9.5 10.5 6 12 3Z"/>',
   target: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".9" fill="currentColor"/>',
   sparkles: '<path d="m12 4 1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6L12 4Z"/><path d="m18.5 15.5.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6"/>',
+  copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>',
+  share: '<path d="M12 15V3.5M7.5 8 12 3.5 16.5 8"/><path d="M5 12v7a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-7"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20.5V16h-4.5"/>',
 };
 
 function icon(name) {
@@ -46,6 +56,17 @@ const state = {
   calendarDirection: "none",
   pendingDeleteId: null,
   migrationToken: new URLSearchParams(location.search).get("sites_migration"),
+  // Gyms the user belongs to, and the one whose panel and brand are shown.
+  gyms: [],
+  gymId: null,
+  // ?gym=CODE from an invite link or QR, and the gym it names.
+  gymInvite: { code: normalizeInviteCode(new URLSearchParams(location.search).get("gym")), preview: null },
+  gymForm: { code: "", name: "" },
+  gymMembers: { key: null, items: [], nextOffset: 0, loading: false, error: false },
+  gymFilter: "all",
+  gymMemberId: null,
+  gymRoleDraft: null,
+  gymLeaveId: null,
   authMode: "login",
   modal: null,
   tutorialStep: 0,
@@ -199,6 +220,186 @@ function coachPlan(lastSets, hold = false) {
   if (loaded && averageRir >= 4) return { move: "load", reason: "Te sobraron 4 o más repeticiones. Sube el peso.", sets: sets.map((set) => ({ ...set, weight: heavier(set.weight) })) };
   if (loaded && sets.every((set) => set.reps >= 12)) return { move: "load", reason: "Ya llegas a 12 repeticiones en todas las series. Sube el peso y vuelve a 8.", sets: sets.map((set) => ({ ...set, weight: heavier(set.weight), reps: 8 })) };
   return { move: "reps", reason: "Quedaste en zona. Suma una repetición por serie.", sets: sets.map((set) => ({ ...set, reps: set.reps + 1 })) };
+}
+
+// QR code (byte mode, error correction M, versions 1 to 10) drawn as an SVG
+// path, so the gym invite works under the CSP without an outside script.
+// Per version: EC codewords per block, then blocks and data codewords of each group.
+const QR_BLOCKS = [null, [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0], [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44]];
+const QR_ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+
+function qrMatrix(text) {
+  const bytes = [...new TextEncoder().encode(text)];
+  const capacity = (version) => QR_BLOCKS[version][1] * QR_BLOCKS[version][2] + QR_BLOCKS[version][3] * QR_BLOCKS[version][4];
+  let version = 1;
+  while (version <= 10 && 4 + (version < 10 ? 8 : 16) + bytes.length * 8 > capacity(version) * 8) version += 1;
+  if (version > 10) return null;
+  const [ecLength, blocks1, data1, blocks2, data2] = QR_BLOCKS[version];
+
+  const bits = [];
+  const push = (value, length) => { for (let index = length - 1; index >= 0; index -= 1) bits.push((value >>> index) & 1); };
+  push(4, 4);
+  push(bytes.length, version < 10 ? 8 : 16);
+  bytes.forEach((byte) => push(byte, 8));
+  push(0, Math.min(4, capacity(version) * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const data = [];
+  for (let index = 0; index < bits.length; index += 8) data.push(bits.slice(index, index + 8).reduce((byte, bit) => (byte << 1) | bit, 0));
+  for (let pad = 0xec; data.length < capacity(version); pad ^= 0xec ^ 0x11) data.push(pad);
+
+  // Reed–Solomon over GF(256).
+  const exp = [];
+  const log = [];
+  for (let index = 0, value = 1; index < 255; index += 1) {
+    exp[index] = value;
+    log[value] = index;
+    value <<= 1;
+    if (value & 256) value ^= 0x11d;
+  }
+  const multiply = (a, b) => (a && b ? exp[(log[a] + log[b]) % 255] : 0);
+  let generator = [1];
+  for (let index = 0; index < ecLength; index += 1) {
+    const next = new Array(generator.length + 1).fill(0);
+    generator.forEach((coefficient, position) => { next[position] ^= coefficient; next[position + 1] ^= multiply(coefficient, exp[index]); });
+    generator = next;
+  }
+  const correction = (block) => {
+    const remainder = new Array(ecLength).fill(0);
+    for (const byte of block) {
+      const factor = byte ^ remainder.shift();
+      remainder.push(0);
+      for (let index = 0; index < ecLength; index += 1) remainder[index] ^= multiply(generator[index + 1], factor);
+    }
+    return remainder;
+  };
+  const dataBlocks = [];
+  for (let index = 0, offset = 0; index < blocks1 + blocks2; index += 1) {
+    const length = index < blocks1 ? data1 : data2;
+    dataBlocks.push(data.slice(offset, offset + length));
+    offset += length;
+  }
+  const ecBlocks = dataBlocks.map(correction);
+  const codewords = [];
+  for (let index = 0; index < Math.max(data1, data2); index += 1) dataBlocks.forEach((block) => { if (index < block.length) codewords.push(block[index]); });
+  for (let index = 0; index < ecLength; index += 1) ecBlocks.forEach((block) => codewords.push(block[index]));
+
+  const size = version * 4 + 17;
+  const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+  const reserved = Array.from({ length: size }, () => new Array(size).fill(false));
+  const set = (row, column, dark) => { modules[row][column] = dark; reserved[row][column] = true; };
+  for (const [top, left] of [[0, 0], [0, size - 7], [size - 7, 0]]) {
+    for (let row = -1; row <= 7; row += 1) {
+      for (let column = -1; column <= 7; column += 1) {
+        if (top + row < 0 || left + column < 0 || top + row >= size || left + column >= size) continue;
+        const ring = Math.max(Math.abs(row - 3), Math.abs(column - 3));
+        set(top + row, left + column, ring !== 2 && ring !== 4);
+      }
+    }
+  }
+  for (let index = 8; index < size - 8; index += 1) {
+    set(6, index, index % 2 === 0);
+    set(index, 6, index % 2 === 0);
+  }
+  const align = QR_ALIGN[version];
+  const last = align.length - 1;
+  align.forEach((row, i) => align.forEach((column, j) => {
+    if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) return;
+    for (let dr = -2; dr <= 2; dr += 1) for (let dc = -2; dc <= 2; dc += 1) set(row + dr, column + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+  }));
+  const drawFormat = (mask) => {
+    let remainder = mask;
+    for (let index = 0; index < 10; index += 1) remainder = (remainder << 1) ^ ((remainder >>> 9) * 0x537);
+    const format = ((mask << 10) | remainder) ^ 0x5412;
+    const bit = (index) => ((format >>> index) & 1) === 1;
+    for (let index = 0; index <= 5; index += 1) set(index, 8, bit(index));
+    set(7, 8, bit(6));
+    set(8, 8, bit(7));
+    set(8, 7, bit(8));
+    for (let index = 9; index < 15; index += 1) set(8, 14 - index, bit(index));
+    for (let index = 0; index < 8; index += 1) set(8, size - 1 - index, bit(index));
+    for (let index = 8; index < 15; index += 1) set(size - 15 + index, 8, bit(index));
+    set(size - 8, 8, true);
+  };
+  drawFormat(0);
+  if (version >= 7) {
+    let remainder = version;
+    for (let index = 0; index < 12; index += 1) remainder = (remainder << 1) ^ ((remainder >>> 11) * 0x1f25);
+    const info = (version << 12) | remainder;
+    for (let index = 0; index < 18; index += 1) {
+      const dark = ((info >>> index) & 1) === 1;
+      set(Math.floor(index / 3), size - 11 + (index % 3), dark);
+      set(size - 11 + (index % 3), Math.floor(index / 3), dark);
+    }
+  }
+  let bitIndex = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let step = 0; step < size; step += 1) {
+      for (let offset = 0; offset < 2; offset += 1) {
+        const column = right - offset;
+        const row = ((right + 1) & 2) === 0 ? size - 1 - step : step;
+        if (reserved[row][column]) continue;
+        modules[row][column] = bitIndex < codewords.length * 8 && ((codewords[bitIndex >>> 3] >>> (7 - (bitIndex & 7))) & 1) === 1;
+        bitIndex += 1;
+      }
+    }
+  }
+
+  const masks = [
+    (row, column) => (row + column) % 2 === 0,
+    (row) => row % 2 === 0,
+    (row, column) => column % 3 === 0,
+    (row, column) => (row + column) % 3 === 0,
+    (row, column) => (Math.floor(row / 2) + Math.floor(column / 3)) % 2 === 0,
+    (row, column) => ((row * column) % 2) + ((row * column) % 3) === 0,
+    (row, column) => (((row * column) % 2) + ((row * column) % 3)) % 2 === 0,
+    (row, column) => (((row + column) % 2) + ((row * column) % 3)) % 2 === 0,
+  ];
+  const base = modules.map((row) => [...row]);
+  let best = null;
+  masks.forEach((mask, maskIndex) => {
+    for (let row = 0; row < size; row += 1) {
+      for (let column = 0; column < size; column += 1) modules[row][column] = reserved[row][column] ? modules[row][column] : base[row][column] !== mask(row, column);
+    }
+    drawFormat(maskIndex);
+    const score = qrPenalty(modules);
+    if (!best || score < best.score) best = { score, modules: modules.map((row) => [...row]) };
+  });
+  return best.modules;
+}
+
+// Standard mask penalty: long runs, 2×2 blocks, finder look-alikes and balance.
+function qrPenalty(modules) {
+  const size = modules.length;
+  let score = 0;
+  let dark = 0;
+  const lines = [...modules, ...modules.map((_, column) => modules.map((row) => row[column]))];
+  for (const line of lines) {
+    let run = 1;
+    for (let index = 1; index <= size; index += 1) {
+      if (index < size && line[index] === line[index - 1]) run += 1;
+      else { if (run >= 5) score += run - 2; run = 1; }
+    }
+    const text = line.map(Number).join("");
+    score += 40 * ((text.match(/(?=10111010000|00001011101)/g) || []).length);
+  }
+  for (let row = 0; row < size; row += 1) {
+    for (let column = 0; column < size; column += 1) {
+      if (modules[row][column]) dark += 1;
+      if (row && column && modules[row][column] === modules[row - 1][column] && modules[row][column] === modules[row][column - 1] && modules[row][column] === modules[row - 1][column - 1]) score += 3;
+    }
+  }
+  return score + 10 * Math.floor(Math.abs((dark * 100) / (size * size) - 50) / 5);
+}
+
+function qrSvg(text, label) {
+  const matrix = qrMatrix(text);
+  if (!matrix) return "";
+  const quiet = 4;
+  const total = matrix.length + quiet * 2;
+  let path = "";
+  matrix.forEach((row, y) => row.forEach((dark, x) => { if (dark) path += `M${x + quiet} ${y + quiet}h1v1h-1z`; }));
+  return `<svg class="qr" viewBox="0 0 ${total} ${total}" role="img" aria-label="${escapeHtml(label)}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
 }
 
 function parseWeight(value) {
@@ -391,6 +592,7 @@ async function boot() {
     navigator.serviceWorker.register("/service-worker.js").catch(() => {});
   }
   const catalogReady = loadCatalog();
+  const invitePreview = loadInvitePreview();
   try {
     const { user } = await api("/api/auth/me");
     state.user = user;
@@ -400,6 +602,7 @@ async function boot() {
     state.user = null;
   } finally {
     await catalogReady;
+    await invitePreview;
     const remainingSplashTime = Math.max(0, 680 - (performance.now() - splashStartedAt));
     if (remainingSplashTime) await new Promise((resolve) => setTimeout(resolve, remainingSplashTime));
     state.loading = false;
@@ -411,10 +614,17 @@ async function loadData() {
   const [profileData, workoutsData] = await Promise.all([
     api("/api/training-profile"),
     api("/api/workouts"),
+    loadGyms(),
   ]);
   state.profile = profileData.profile;
   state.workouts = workoutsData.workouts || [];
   restoreDraft();
+  // An invite link asks first; the profile and the tutorial follow.
+  if (state.gymInvite.code) openGymJoin();
+  else continueOnboarding();
+}
+
+function continueOnboarding() {
   if (!state.profile) openProfile();
   else if (!state.profile.navigationTutorialCompletedAt) startTutorial();
 }
@@ -428,7 +638,7 @@ function viewKey() {
 }
 
 function viewRank() {
-  const tabIndex = Math.max(0, tabs.findIndex(([value]) => value === state.tab));
+  const tabIndex = Math.max(0, appTabs().findIndex(([value]) => value === state.tab));
   const stage = state.tab === "train" ? { choose: 0, readiness: 1, details: 1, exercises: 2 }[state.train.stage] || 0 : 0;
   return tabIndex * 10 + stage;
 }
@@ -446,7 +656,10 @@ function render() {
   }
 
   const initials = state.user.displayName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
-  const activeIndex = Math.max(0, tabs.findIndex(([value]) => value === state.tab));
+  const navTabs = appTabs();
+  if (!navTabs.some(([value]) => value === state.tab)) state.tab = "dashboard";
+  const activeIndex = Math.max(0, navTabs.findIndex(([value]) => value === state.tab));
+  const navStyle = `--active-index:${activeIndex};--tab-count:${navTabs.length}`;
   const key = viewKey();
   const viewChanged = key !== navigation.key;
   if (viewChanged) {
@@ -468,10 +681,10 @@ function render() {
       </div>
     </header>
     <main class="layout" data-key="layout">
-      <nav class="desktop-nav" data-style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons()}</nav>
+      <nav class="desktop-nav" data-style="${navStyle}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons()}</nav>
       <section id="view" class="view-shell" data-key="view:${key}" data-view="${state.tab}" data-dir="${navigation.direction}">${renderView()}</section>
     </main>
-    <nav class="mobile-nav" data-key="nav" data-style="--active-index:${activeIndex}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
+    <nav class="mobile-nav" data-key="nav" data-style="${navStyle}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
     ${renderModal()}
   `);
   const tutorial = state.modal === "tutorial";
@@ -493,6 +706,7 @@ function renderAuth() {
         <h1>Tu progreso es solo tuyo.</h1>
         <p class="muted">Entra para registrar sesiones, reutilizar rutinas y recibir recomendaciones basadas en tus datos reales.</p>
         ${state.migrationToken ? '<div class="notice migration-ready"><strong>Tus datos de la demo están listos.</strong><br>Entra o crea tu cuenta y SETTA los vinculará automáticamente.</div>' : ""}
+        ${state.gymInvite.preview ? `<div class="notice migration-ready gym-invite-notice"><strong>Te invitaron a ${escapeHtml(state.gymInvite.preview.name)}.</strong><br>Entra o crea tu cuenta para unirte.</div>` : ""}
         <div class="auth-tabs" data-style="--auth-index:${register ? 1 : 0}">
           <span class="auth-liquid" aria-hidden="true"></span>
           <button type="button" class="${register ? "" : "active"}" data-auth-mode="login">Entrar</button>
@@ -551,7 +765,7 @@ async function claimSitesMigrationSafely() {
 }
 
 function navButtons(mobile = false) {
-  return tabs.map(([value, label, glyph], index) => `
+  return appTabs().map(([value, label, glyph], index) => `
     <button class="${state.tab === value ? "active" : ""}" data-action="tab" data-tab="${value}" data-index="${index}" aria-current="${state.tab === value ? "page" : "false"}">
       ${mobile ? `<span>${icon(glyph)}</span>` : ""}${label}
     </button>
@@ -559,6 +773,7 @@ function navButtons(mobile = false) {
 }
 
 function renderView() {
+  if (state.tab === "gym") return renderGym();
   if (state.tab === "train") return `${state.modal === "tutorial" && ["readiness", "exercises"].includes(state.train.stage) ? '<div class="notice">Vista de ejemplo del tutorial · nada de lo que ves aquí se guardará.</div>' : ""}${renderTrain()}`;
   if (state.tab === "progress") return renderProgress();
   if (state.tab === "history") return renderHistory();
@@ -912,7 +1127,320 @@ function workoutRow(workout) {
   return `<article class="list-item" data-key="workout:${workout.id}" data-exit="collapse"><div><strong>${escapeHtml(workout.name)}</strong><small>${formatDate(workout.workoutDate)} · ${workout.durationMinutes} min · ${exercises} ejercicios · ${(workout.sets || []).length} series</small></div><div class="row-actions"><button class="btn ghost icon-btn" data-action="edit-workout" data-id="${workout.id}" aria-label="Editar">${icon("pencil")}</button><button class="btn ghost icon-btn" data-action="delete-workout" data-id="${workout.id}" aria-label="Eliminar">${icon("trash")}</button></div></article>`;
 }
 
+// Gyms. The panel and the member list come from aggregated, paginated API
+// routes; a member's own workouts never leave /api/workouts.
+const ROLE_LABELS = { owner: "Dueño", coach: "Entrenador", member: "Socio" };
+const ROLE_CHOICES = [
+  ["owner", "Ve el panel, cambia roles, renueva el código y edita la marca."],
+  ["coach", "Ve el panel, invita socios y asigna rutinas."],
+  ["member", "Registra sus sesiones. No ve datos de nadie más."],
+];
+
+function normalizeInviteCode(value) {
+  const code = String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return /^[A-HJ-NP-Z2-9]{8}$/.test(code) ? code : null;
+}
+
+function isStaff(gym) {
+  return Boolean(gym) && (gym.role === "owner" || gym.role === "coach");
+}
+
+function activeGym() {
+  return state.gyms.find((gym) => gym.id === state.gymId) || state.gyms[0] || null;
+}
+
+function gymStorageKey() { return `setta-gym:${state.user?.id || "guest"}`; }
+
+function emptyMembers() {
+  return { key: null, items: [], nextOffset: 0, loading: false, error: false };
+}
+
+async function loadGyms() {
+  try {
+    state.gyms = (await api("/api/gyms")).gyms || [];
+  } catch {
+    state.gyms = [];
+  }
+  let saved = null;
+  try { saved = Number(localStorage.getItem(gymStorageKey())); } catch {}
+  state.gymId = (state.gyms.find((gym) => gym.id === saved) || state.gyms[0])?.id ?? null;
+}
+
+function selectGym(id) {
+  state.gymId = id;
+  state.gymMembers = emptyMembers();
+  try { localStorage.setItem(gymStorageKey(), String(id)); } catch {}
+}
+
+async function loadInvitePreview() {
+  if (!state.gymInvite.code) return;
+  try {
+    state.gymInvite.preview = (await api(`/api/gyms/invite?code=${encodeURIComponent(state.gymInvite.code)}`)).gym;
+  } catch (error) {
+    state.gymInvite.error = error.message;
+  }
+}
+
+function openGymJoin() {
+  state.gymForm.code = state.gymInvite.code || "";
+  state.modal = "gym-join";
+}
+
+function clearGymInvite() {
+  state.gymInvite = { code: null, preview: null };
+  const url = new URL(location.href);
+  if (url.searchParams.has("gym")) {
+    url.searchParams.delete("gym");
+    history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }
+}
+
+function dismissGymJoin() {
+  clearGymInvite();
+  state.modal = null;
+  continueOnboarding();
+  render();
+}
+
+async function joinGym() {
+  const code = normalizeInviteCode(state.gymForm.code);
+  if (!code) return toast("El código tiene 8 letras y números.", "error");
+  try {
+    const { gym } = await api("/api/gyms/join", { method: "POST", body: JSON.stringify({ code }) });
+    clearGymInvite();
+    await loadGyms();
+    selectGym(gym.id);
+    state.modal = null;
+    toast(`Ya eres parte de ${gym.name}.`);
+    continueOnboarding();
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function createGym() {
+  const name = state.gymForm.name.replace(/\s+/g, " ").trim();
+  if (name.length < 2) return toast("Escribe el nombre del gimnasio.", "error");
+  try {
+    const { gym } = await api("/api/gyms", { method: "POST", body: JSON.stringify({ name }) });
+    await loadGyms();
+    selectGym(gym.id);
+    state.modal = null;
+    state.tab = "gym";
+    toast(`${gym.name} está listo. Comparte el código para invitar a tus socios.`);
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function leaveGym() {
+  const gym = state.gyms.find((item) => item.id === state.gymLeaveId);
+  if (!gym) return;
+  try {
+    await api(`/api/gyms/${gym.id}/leave`, { method: "POST" });
+    await loadGyms();
+    state.gymMembers = emptyMembers();
+    openProfile();
+    toast(`Saliste de ${gym.name}.`);
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function rotateInviteCode() {
+  const gym = activeGym();
+  try {
+    const { gym: updated } = await api(`/api/gyms/${gym.id}/invite`, { method: "POST" });
+    Object.assign(gym, updated);
+    state.modal = null;
+    toast("Código nuevo listo. El anterior ya no sirve.");
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function inviteLink(gym) {
+  return `${location.origin}/?gym=${gym.inviteCode}`;
+}
+
+async function copyInviteLink() {
+  const link = inviteLink(activeGym());
+  try {
+    await navigator.clipboard.writeText(link);
+    toast("Enlace copiado. Pégalo en WhatsApp o donde quieras.");
+  } catch {
+    toast(link);
+  }
+}
+
+async function shareInviteLink() {
+  const gym = activeGym();
+  try {
+    await navigator.share({ title: gym.name, text: `Únete a ${gym.name} en SETTA`, url: inviteLink(gym) });
+  } catch {
+    // Closing the share sheet is not an error worth showing.
+  }
+}
+
+async function loadGymMembers(more = false) {
+  const gym = activeGym();
+  if (!isStaff(gym)) return;
+  const key = `${gym.id}:${state.gymFilter}`;
+  const list = state.gymMembers;
+  if (list.loading || (!more && list.key === key)) return;
+  const keep = more && list.key === key;
+  const offset = keep ? list.nextOffset : 0;
+  if (offset === null) return;
+  state.gymMembers = { key, items: keep ? list.items : [], nextOffset: offset, loading: true, error: false };
+  try {
+    const data = await api(`/api/gyms/${gym.id}/members?filter=${state.gymFilter}&offset=${offset}&limit=25`);
+    if (state.gymMembers.key !== key) return;
+    state.gymMembers = { key, items: [...state.gymMembers.items, ...data.members], nextOffset: data.nextOffset, loading: false, error: false };
+  } catch {
+    if (state.gymMembers.key === key) state.gymMembers = { ...state.gymMembers, loading: false, error: true };
+  }
+  render();
+}
+
+async function saveGymRole() {
+  const gym = activeGym();
+  const member = state.gymMembers.items.find((item) => item.userId === state.gymMemberId);
+  const role = state.gymRoleDraft;
+  if (!member) return;
+  try {
+    await api(`/api/gyms/${gym.id}/members/${member.userId}`, { method: "PATCH", body: JSON.stringify({ role }) });
+    member.role = role;
+    state.modal = null;
+    toast(`${member.displayName} ahora es ${ROLE_LABELS[role].toLowerCase()}.`);
+    if (member.userId === state.user.id) await loadGyms();
+    if (state.gymFilter === "staff") state.gymMembers = emptyMembers();
+    render();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function renderGym() {
+  const gym = activeGym();
+  const staffGyms = state.gyms.filter(isStaff);
+  if (state.gymMembers.key !== `${gym.id}:${state.gymFilter}` && !state.gymMembers.loading) queueMicrotask(() => loadGymMembers());
+  return `
+    <div class="page-head"><div><p class="section-label">GIMNASIO · ${ROLE_LABELS[gym.role].toUpperCase()}</p><h1 class="page-title">${escapeHtml(gym.name)}</h1><p class="muted">Invita a tus socios y organiza a tu equipo.</p></div></div>
+    ${staffGyms.length > 1 ? `<div class="routine-switcher gym-switcher" role="tablist" aria-label="Elegir gimnasio">${staffGyms.map((item) => `<button role="tab" aria-selected="${item.id === gym.id}" class="${item.id === gym.id ? "active" : ""}" data-action="gym-select" data-gym-id="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div>` : ""}
+    ${renderInviteCard(gym)}
+    ${renderMembersCard(gym)}
+  `;
+}
+
+function renderInviteCard(gym) {
+  const code = gym.inviteCode;
+  return `<section class="card invite-card">
+    <div class="invite-qr" data-key="qr:${code}">${qrSvg(inviteLink(gym), `Código QR para unirse a ${gym.name}`)}</div>
+    <div class="invite-body">
+      <p class="section-label">INVITACIÓN</p><h2>Únete con este código</h2>
+      <p class="muted">Pon el QR en la recepción o comparte el enlace por WhatsApp. Cada persona confirma antes de unirse.</p>
+      <strong class="invite-code" aria-label="Código ${[...code].join(" ")}">${code.slice(0, 4)} ${code.slice(4)}</strong>
+      <div class="invite-actions">
+        <button class="btn secondary" data-action="gym-copy-link">${icon("copy")}Copiar enlace</button>
+        ${navigator.share ? `<button class="btn secondary" data-action="gym-share-link">${icon("share")}Compartir</button>` : ""}
+        ${gym.role === "owner" ? `<button class="btn ghost" data-action="gym-rotate-code">${icon("refresh")}Nuevo código</button>` : ""}
+      </div>
+    </div>
+  </section>`;
+}
+
+function renderMembersCard(gym) {
+  const list = state.gymMembers;
+  const filters = [["all", "Todos"], ["staff", "Equipo"]];
+  const rows = list.items.map((member) => memberRow(member, gym)).join("");
+  return `<section class="card members-card">
+    <p class="section-label">PERSONAS</p><h2>Socios y equipo</h2>
+    <div class="routine-switcher" role="tablist" aria-label="Filtrar personas">${filters.map(([value, label]) => `<button role="tab" aria-selected="${state.gymFilter === value}" class="${state.gymFilter === value ? "active" : ""}" data-action="gym-filter" data-filter="${value}">${label}</button>`).join("")}</div>
+    <div class="list member-list" data-key="members:${list.key}">${rows || (list.loading || !list.key ? '<p class="muted list-status">Cargando…</p>' : list.error ? "" : emptyState("Aún no se ha unido nadie. Comparte el código de invitación."))}</div>
+    ${list.error ? `<div class="notice warning list-status">No se pudo cargar la lista. <button class="inline-link" data-action="gym-members-retry">Reintentar</button></div>` : ""}
+    ${list.items.length && list.nextOffset !== null ? `<button class="btn ghost full" data-action="gym-members-more" ${list.loading ? "disabled" : ""}>${list.loading ? "Cargando…" : "Cargar más"}</button>` : ""}
+  </section>`;
+}
+
+function memberRow(member, gym) {
+  const self = member.userId === state.user.id;
+  return `<article class="list-item member-row" data-key="member:${member.userId}"><div><strong>${escapeHtml(member.displayName)}${self ? " · tú" : ""}</strong><small>${ROLE_LABELS[member.role]} · desde ${formatDate(String(member.joinedAt).slice(0, 10))}</small></div>${gym.role === "owner" ? `<button class="btn ghost" data-action="gym-member-role" data-user-id="${member.userId}" aria-label="Cambiar el rol de ${escapeHtml(member.displayName)}">${icon("pencil")}Rol</button>` : `<span class="pill">${ROLE_LABELS[member.role]}</span>`}</article>`;
+}
+
+function renderProfileGyms() {
+  const rows = state.gyms.map((gym) => `<div class="profile-gym" data-key="profile-gym:${gym.id}"><span class="gym-swatch" data-style="--swatch:${escapeHtml(gym.brandColor)}" aria-hidden="true"></span><div><strong class="truncate">${escapeHtml(gym.name)}</strong><small>${ROLE_LABELS[gym.role]}</small></div><button class="btn ghost" data-action="gym-leave" data-gym-id="${gym.id}">Salir</button></div>`).join("");
+  return `<div class="profile-gyms"><small>GIMNASIO</small>${rows || '<p class="muted">Aún no perteneces a un gimnasio.</p>'}<div class="profile-gym-actions"><button class="btn secondary" data-action="gym-join-open">Unirme con un código</button><button class="btn ghost" data-action="gym-create-open">Crear un gimnasio</button></div></div>`;
+}
+
+function sheetHead(label, title, closeAction = "close-modal") {
+  return `<header class="modal-head sheet-head"><div><p class="section-label">${escapeHtml(label)}</p><h2>${escapeHtml(title)}</h2></div><button type="button" class="icon-button" data-action="${closeAction}" aria-label="Cerrar">${icon("close")}</button></header>`;
+}
+
+function renderGymJoinModal() {
+  const preview = state.gymInvite.code ? state.gymInvite.preview : null;
+  const name = preview ? `<strong>${escapeHtml(preview.name)}</strong>` : "tu gimnasio";
+  return `<div class="modal-backdrop" data-key="backdrop:gym-join" data-exit><section class="modal gym-modal" role="dialog" aria-modal="true" aria-label="Unirte a un gimnasio">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    ${sheetHead("TU GIMNASIO", preview ? `Unirte a ${preview.name}` : "Unirte a un gimnasio", "gym-join-dismiss")}
+    <form id="gym-join-form" class="sheet-form" novalidate>
+      <div class="modal-body form-grid">
+        ${preview ? `<div class="gym-preview"><span class="gym-swatch" data-style="--swatch:${escapeHtml(preview.brandColor)}" aria-hidden="true"></span><strong>${escapeHtml(preview.name)}</strong></div>` : `<label class="field">Código de invitación<input data-gym-field="code" value="${escapeHtml(state.gymForm.code)}" placeholder="Ej. QB9D 4QEG" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" /><small>Lo tienen la recepción o tu entrenador.</small></label>${state.gymInvite.error ? `<div class="notice warning">${escapeHtml(state.gymInvite.error)}</div>` : ""}`}
+        <div class="notice">Al unirte, el dueño y los entrenadores de ${name} verán tu nombre, los días que entrenas, tu avance contra tu meta semanal y tus récords. No verán tus notas ni tus molestias. Puedes salir cuando quieras desde tu perfil.</div>
+      </div>
+      <footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="gym-join-dismiss">Ahora no</button><button class="btn" type="submit">Unirme</button></footer>
+    </form>
+  </section></div>`;
+}
+
+function renderGymCreateModal() {
+  return `<div class="modal-backdrop" data-key="backdrop:gym-create" data-exit data-dismiss><section class="modal gym-modal" role="dialog" aria-modal="true" aria-label="Crear un gimnasio">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    ${sheetHead("SETTA PARA GIMNASIOS", "Crear un gimnasio")}
+    <form id="gym-create-form" class="sheet-form" novalidate>
+      <div class="modal-body form-grid">
+        <label class="field">Nombre del gimnasio<input data-gym-field="name" value="${escapeHtml(state.gymForm.name)}" placeholder="Ej. Fuerza Quito" maxlength="60" autocomplete="organization" /></label>
+        <div class="notice">Quedarás como dueño. Después invitas a tus socios con un QR y nombras a tus entrenadores.</div>
+      </div>
+      <footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="profile">Cancelar</button><button class="btn" type="submit">Crear gimnasio</button></footer>
+    </form>
+  </section></div>`;
+}
+
+function renderGymRoleModal() {
+  const member = state.gymMembers.items.find((item) => item.userId === state.gymMemberId);
+  if (!member) return "";
+  return `<div class="modal-backdrop" data-key="backdrop:gym-role" data-exit data-dismiss><section class="modal gym-modal" role="dialog" aria-modal="true" aria-label="Cambiar rol">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    ${sheetHead(`ROL EN ${activeGym().name.toUpperCase()}`, member.displayName)}
+    <div class="modal-body role-choices">${ROLE_CHOICES.map(([value, text]) => `<button type="button" class="profile-choice ${state.gymRoleDraft === value ? "active" : ""}" data-action="gym-role-pick" data-role="${value}" aria-pressed="${state.gymRoleDraft === value}">${ROLE_LABELS[value]}<small>${text}</small></button>`).join("")}</div>
+    <footer class="modal-foot confirm-foot"><button class="btn secondary" data-action="close-modal">Cancelar</button><button class="btn" data-action="gym-role-save" ${state.gymRoleDraft === member.role ? "disabled" : ""}>Guardar rol</button></footer>
+  </section></div>`;
+}
+
+function renderGymConfirmModal() {
+  const leaving = state.modal === "gym-leave";
+  const gym = leaving ? state.gyms.find((item) => item.id === state.gymLeaveId) : activeGym();
+  if (!gym) return "";
+  const title = leaving ? `¿Salir de ${gym.name}?` : "¿Generar un código nuevo?";
+  const text = leaving
+    ? "El gimnasio dejará de ver tus sesiones y sus rutinas. Tus entrenamientos siguen siendo tuyos. Puedes volver con un código."
+    : "El QR y el enlace actuales dejarán de servir. Quien ya se unió sigue dentro.";
+  return `<div class="modal-backdrop confirm-backdrop" data-key="backdrop:${state.modal}" data-exit data-dismiss><section class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    <div class="modal-body"><span class="metric-icon ${leaving ? "danger" : ""}">${icon(leaving ? "arrow-left" : "refresh")}</span><h2>${escapeHtml(title)}</h2><p class="muted">${text}</p></div>
+    <footer class="modal-foot confirm-foot"><button class="btn secondary" data-action="${leaving ? "profile" : "close-modal"}">Cancelar</button><button class="btn ${leaving ? "danger" : ""}" data-action="${leaving ? "gym-leave-confirm" : "gym-rotate-confirm"}">${leaving ? "Salir del gimnasio" : "Generar código"}</button></footer>
+  </section></div>`;
+}
+
 function renderModal() {
+  if (state.modal === "gym-join") return renderGymJoinModal();
+  if (state.modal === "gym-create") return renderGymCreateModal();
+  if (state.modal === "gym-member") return renderGymRoleModal();
+  if (state.modal === "gym-leave" || state.modal === "gym-rotate") return renderGymConfirmModal();
   if (state.modal === "calendar") return renderCalendarModal();
   if (state.modal === "calendar-day") return renderDayModal();
   if (state.modal === "profile") return renderProfileModal();
@@ -934,7 +1462,7 @@ function renderProfileModal() {
   if (state.profile && !state.profileEditing) {
     const profile = state.profile;
     const goal = { strength:"Ganar fuerza", hypertrophy:"Ganar músculo", recomposition:"Recomposición", general:"Salud y constancia" }[profile.primaryGoal];
-    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatNumber(profile.weightKg)} kg · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div></div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
+    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatNumber(profile.weightKg)} kg · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div>${renderProfileGyms()}</div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
   }
   const step = state.profileStep;
   const titles = ["Datos físicos", "Experiencia y RIR", "Tu plan", "Recuperación"];
@@ -1363,7 +1891,9 @@ function installEvents() {
   app.addEventListener("input", (event) => {
     const element = event.target;
     const data = element.dataset;
-    if (data.profile) {
+    if (data.gymField) {
+      state.gymForm[data.gymField] = element.value;
+    } else if (data.profile) {
       state.profileDraft[data.profile] = element.value;
       if (data.profile === "rirFamiliarity") render();
     } else if (data.train) {
@@ -1396,6 +1926,8 @@ function installEvents() {
   app.addEventListener("submit", (event) => {
     if (event.target.id === "auth-form") handleAuth(event);
     if (event.target.id === "profile-form") saveProfile(event);
+    if (event.target.id === "gym-join-form") { event.preventDefault(); joinGym(); }
+    if (event.target.id === "gym-create-form") { event.preventDefault(); createGym(); }
   });
   // Exercise suggestions close when the focus moves to any other field.
   app.addEventListener("focusin", (event) => {
@@ -1436,6 +1968,25 @@ function handleAction(element) {
       render();
     }
   }
+  if (action === "gym-join-open") { state.gymForm.code = ""; state.gymInvite.error = null; state.modal = "gym-join"; render(); }
+  if (action === "gym-join-dismiss") dismissGymJoin();
+  if (action === "gym-create-open") { state.gymForm.name = ""; state.modal = "gym-create"; render(); }
+  if (action === "gym-leave") { state.gymLeaveId = Number(element.dataset.gymId); state.modal = "gym-leave"; render(); }
+  if (action === "gym-leave-confirm") leaveGym();
+  if (action === "gym-rotate-code") { state.modal = "gym-rotate"; render(); }
+  if (action === "gym-rotate-confirm") rotateInviteCode();
+  if (action === "gym-copy-link") copyInviteLink();
+  if (action === "gym-share-link") shareInviteLink();
+  if (action === "gym-select") { selectGym(Number(element.dataset.gymId)); render(); }
+  if (action === "gym-filter") { state.gymFilter = element.dataset.filter; state.gymMembers = emptyMembers(); render(); }
+  if (action === "gym-members-more") loadGymMembers(true);
+  if (action === "gym-members-retry") { state.gymMembers = emptyMembers(); render(); }
+  if (action === "gym-member-role") {
+    const member = state.gymMembers.items.find((item) => item.userId === Number(element.dataset.userId));
+    if (member) { state.gymMemberId = member.userId; state.gymRoleDraft = member.role; state.modal = "gym-member"; render(); }
+  }
+  if (action === "gym-role-pick") { state.gymRoleDraft = element.dataset.role; render(); }
+  if (action === "gym-role-save") saveGymRole();
   if (action === "select-exercise") { state.progressExercise = element.dataset.exerciseKey; render(); }
   if (action === "open-calendar") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
   if (action === "calendar-prev") moveCalendarMonth(-1);
@@ -1553,6 +2104,9 @@ async function logout() {
   state.user = null;
   state.profile = null;
   state.workouts = [];
+  state.gyms = [];
+  state.gymId = null;
+  state.gymMembers = emptyMembers();
   state.modal = null;
   state.authMode = "login";
   state.train = emptyTrain();
@@ -1576,7 +2130,8 @@ function showFatalRecovery(error) {
 window.addEventListener("error", (event) => showFatalRecovery(event.error || event.message));
 window.addEventListener("unhandledrejection", (event) => showFatalRecovery(event.reason));
 window.addEventListener("keydown", (event) => {
-  const dismissable = ["calendar", "calendar-day", "confirm-delete"].includes(state.modal) || (state.modal === "profile" && state.profile && !state.profileEditing);
+  const dismissable = ["calendar", "calendar-day", "confirm-delete", "gym-create", "gym-member", "gym-leave", "gym-rotate"].includes(state.modal) || (state.modal === "profile" && state.profile && !state.profileEditing);
+  if (event.key === "Escape" && state.modal === "gym-join") dismissGymJoin();
   if (event.key === "Escape" && dismissable) { state.modal = null; render(); }
   if (event.key === "Escape" && state.modal === "tutorial") finishTutorial();
 });

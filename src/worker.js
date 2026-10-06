@@ -52,6 +52,11 @@ async function handleApi(request, env, url) {
     if (request.method === "POST") return prepareSitesMigration(request, env);
   }
 
+  // The invite link is opened before signing in, so it can name the gym.
+  if (request.method === "GET" && url.pathname === "/api/gyms/invite") {
+    return previewGymInvite(env, url.searchParams.get("code"));
+  }
+
   const user = await requireUser(request, env);
   if (user instanceof Response) return user;
 
@@ -74,6 +79,11 @@ async function handleApi(request, env, url) {
     if (request.method === "POST") return createWorkout(request, env, user.id);
     if (request.method === "PUT") return updateWorkout(request, env, user.id);
     if (request.method === "DELETE") return deleteWorkout(env, user.id, url.searchParams.get("id"));
+  }
+
+  if (url.pathname === "/api/gyms" || url.pathname.startsWith("/api/gyms/")) {
+    const response = await handleGyms(request, env, url, user);
+    if (response) return response;
   }
 
   return json({ error: "Ruta no encontrada." }, 404);
@@ -755,6 +765,266 @@ async function getWorkoutResponse(env, userId, workoutId, status = 200) {
     "SELECT * FROM workout_sets WHERE workout_id = ? ORDER BY set_order, id",
   ).bind(workoutId).all();
   return json({ workout: serializeWorkout(workout, sets.results.map(serializeSet)) }, status);
+}
+
+// Gyms. Every query above is scoped to the signed-in user; the gym endpoints
+// are the only place where one account reads another account's data, and they
+// all pass through gymAccess() first.
+const GYM_ROLES = ["owner", "coach", "member"];
+const GYM_STAFF = ["owner", "coach"];
+const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const DEFAULT_BRAND_COLOR = "#ff9d2e";
+const MAX_OWNED_GYMS = 5;
+
+async function handleGyms(request, env, url, user) {
+  const method = request.method;
+  if (url.pathname === "/api/gyms") {
+    if (method === "GET") return listMyGyms(env, user.id);
+    if (method === "POST") return createGym(request, env, user.id);
+    return null;
+  }
+  if (url.pathname === "/api/gyms/join" && method === "POST") return joinGym(request, env, user.id);
+
+  const match = url.pathname.match(/^\/api\/gyms\/(\d+)\/([a-z]+)(?:\/(\d+))?$/);
+  if (!match) return null;
+  const gymId = Number(match[1]);
+  const section = match[2];
+  const itemId = match[3] ? Number(match[3]) : null;
+
+  if (section === "members" && itemId === null && method === "GET") return listGymMembers(env, user.id, gymId, url.searchParams);
+  if (section === "members" && itemId !== null && method === "PATCH") return changeGymRole(request, env, user.id, gymId, itemId);
+  if (section === "leave" && itemId === null && method === "POST") return leaveGym(env, user.id, gymId);
+  if (section === "invite" && itemId === null && method === "POST") return rotateGymInvite(env, user.id, gymId);
+  return null;
+}
+
+// The single membership rule. The actor must be an active member of the gym
+// with one of `roles`, and every account in `memberIds` must be an active
+// member of that same gym. Returns { gym, role } or the error response.
+async function gymAccess(env, actorId, gymId, { roles = GYM_ROLES, memberIds = [] } = {}) {
+  if (!Number.isSafeInteger(gymId)) return json({ error: "Gimnasio no encontrado." }, 404);
+  const gym = await env.SETTA_DB.prepare(
+    `SELECT g.*, gm.role FROM gym_members gm
+     JOIN gyms g ON g.id = gm.gym_id
+     WHERE gm.gym_id = ? AND gm.user_id = ? AND gm.status = 'active'`,
+  ).bind(gymId, actorId).first();
+  if (!gym) return json({ error: "Gimnasio no encontrado." }, 404);
+  if (!roles.includes(gym.role)) return json({ error: "Tu rol en este gimnasio no permite esta acción." }, 403);
+
+  const ids = [...new Set(memberIds)];
+  if (ids.length) {
+    if (ids.length > 100 || ids.some((id) => !Number.isSafeInteger(id))) return json({ error: "Socios inválidos." }, 400);
+    const found = await env.SETTA_DB.prepare(
+      `SELECT COUNT(*) AS total FROM gym_members
+       WHERE gym_id = ? AND status = 'active' AND user_id IN (${ids.map(() => "?").join(",")})`,
+    ).bind(gymId, ...ids).first();
+    if (found.total !== ids.length) return json({ error: "Esa persona no pertenece a este gimnasio." }, 404);
+  }
+  return { gym, role: gym.role };
+}
+
+async function listMyGyms(env, userId) {
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT g.*, gm.role, gm.joined_at FROM gym_members gm
+     JOIN gyms g ON g.id = gm.gym_id
+     WHERE gm.user_id = ? AND gm.status = 'active'
+     ORDER BY gm.joined_at, g.id`,
+  ).bind(userId).all();
+  return json({ gyms: rows.results.map(serializeGym) });
+}
+
+async function createGym(request, env, userId) {
+  const body = await readJson(request);
+  const gym = validateGym(body);
+  if (gym.error) return json({ error: gym.error }, 400);
+
+  const owned = await env.SETTA_DB.prepare(
+    "SELECT COUNT(*) AS total FROM gym_members WHERE user_id = ? AND role = 'owner' AND status = 'active'",
+  ).bind(userId).first();
+  if (owned.total >= MAX_OWNED_GYMS) return json({ error: `Puedes administrar hasta ${MAX_OWNED_GYMS} gimnasios.` }, 409);
+
+  const named = slugify(gym.name);
+  const baseSlug = named.length >= 2 ? named : "gimnasio";
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const slug = attempt ? `${baseSlug}-${randomToken(3).toLowerCase().replace(/[^a-z0-9]/g, "x")}` : baseSlug;
+    try {
+      // One transaction: a gym never exists without its owner.
+      const [created] = await env.SETTA_DB.batch([
+        env.SETTA_DB.prepare(
+          `INSERT INTO gyms (name, slug, invite_code, brand_color, created_by_user_id)
+           VALUES (?, ?, ?, ?, ?) RETURNING id`,
+        ).bind(gym.name, slug, inviteCode(), gym.brandColor || DEFAULT_BRAND_COLOR, userId),
+        env.SETTA_DB.prepare(
+          "INSERT INTO gym_members (gym_id, user_id, role) VALUES ((SELECT id FROM gyms WHERE slug = ?), ?, 'owner')",
+        ).bind(slug, userId),
+      ]);
+      return gymResponse(env, userId, created.results[0].id, 201);
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("unique")) throw error;
+    }
+  }
+  return json({ error: "No se pudo crear el gimnasio. Inténtalo de nuevo." }, 409);
+}
+
+async function previewGymInvite(env, rawCode) {
+  const code = normalizeInviteCode(rawCode);
+  if (!code) return json({ error: "El código de invitación no es válido." }, 400);
+  const gym = await env.SETTA_DB.prepare(
+    "SELECT name, brand_color FROM gyms WHERE invite_code = ?",
+  ).bind(code).first();
+  if (!gym) return json({ error: "No encontramos un gimnasio con ese código." }, 404);
+  return json({ gym: { name: gym.name, brandColor: gym.brand_color } });
+}
+
+async function joinGym(request, env, userId) {
+  const body = await readJson(request);
+  const code = normalizeInviteCode(body.code);
+  if (!code) return json({ error: "El código de invitación no es válido." }, 400);
+  const gym = await env.SETTA_DB.prepare("SELECT id FROM gyms WHERE invite_code = ?").bind(code).first();
+  if (!gym) return json({ error: "No encontramos un gimnasio con ese código." }, 404);
+
+  // Joining again keeps the role of an active member; someone who left comes
+  // back as a member.
+  await env.SETTA_DB.prepare(
+    `INSERT INTO gym_members (gym_id, user_id, role, status) VALUES (?, ?, 'member', 'active')
+     ON CONFLICT(gym_id, user_id) DO UPDATE SET
+       role = CASE WHEN gym_members.status = 'active' THEN gym_members.role ELSE 'member' END,
+       joined_at = CASE WHEN gym_members.status = 'active' THEN gym_members.joined_at ELSE CURRENT_TIMESTAMP END,
+       status = 'active',
+       updated_at = CURRENT_TIMESTAMP`,
+  ).bind(gym.id, userId).run();
+  return gymResponse(env, userId, gym.id);
+}
+
+async function leaveGym(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId);
+  if (access instanceof Response) return access;
+  if (access.role === "owner" && !(await hasAnotherOwner(env, gymId, userId))) {
+    return json({ error: "Nombra a otro dueño antes de salir del gimnasio." }, 409);
+  }
+  await env.SETTA_DB.prepare(
+    `UPDATE gym_members SET status = 'left', updated_at = CURRENT_TIMESTAMP
+     WHERE gym_id = ? AND user_id = ?`,
+  ).bind(gymId, userId).run();
+  return json({ ok: true });
+}
+
+async function changeGymRole(request, env, userId, gymId, memberId) {
+  const body = await readJson(request);
+  const role = String(body.role || "");
+  if (!GYM_ROLES.includes(role)) return json({ error: "Rol inválido." }, 400);
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"], memberIds: [memberId] });
+  if (access instanceof Response) return access;
+  if (memberId === userId && role !== "owner" && !(await hasAnotherOwner(env, gymId, userId))) {
+    return json({ error: "El gimnasio necesita al menos un dueño." }, 409);
+  }
+  await env.SETTA_DB.prepare(
+    `UPDATE gym_members SET role = ?, updated_at = CURRENT_TIMESTAMP
+     WHERE gym_id = ? AND user_id = ? AND status = 'active'`,
+  ).bind(role, gymId, memberId).run();
+  return json({ ok: true, userId: memberId, role });
+}
+
+async function rotateGymInvite(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await env.SETTA_DB.prepare(
+        "UPDATE gyms SET invite_code = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).bind(inviteCode(), gymId).run();
+      return gymResponse(env, userId, gymId);
+    } catch (error) {
+      if (!String(error).toLowerCase().includes("unique")) throw error;
+    }
+  }
+  return json({ error: "No se pudo generar un código nuevo." }, 409);
+}
+
+async function listGymMembers(env, userId, gymId, params) {
+  const access = await gymAccess(env, userId, gymId, { roles: GYM_STAFF });
+  if (access instanceof Response) return access;
+  const { limit, offset } = pageParams(params);
+  const filter = params.get("filter") === "staff" ? "AND gm.role IN ('owner', 'coach')" : "";
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT gm.user_id, gm.role, gm.joined_at, u.display_name
+     FROM gym_members gm
+     JOIN users u ON u.id = gm.user_id
+     WHERE gm.gym_id = ? AND gm.status = 'active' ${filter}
+     ORDER BY u.display_name COLLATE NOCASE, gm.user_id
+     LIMIT ? OFFSET ?`,
+  ).bind(gymId, limit + 1, offset).all();
+  const members = rows.results.slice(0, limit).map((row) => ({
+    userId: row.user_id,
+    displayName: row.display_name,
+    role: row.role,
+    joinedAt: row.joined_at,
+  }));
+  return json({ members, nextOffset: rows.results.length > limit ? offset + limit : null });
+}
+
+async function gymResponse(env, userId, gymId, status = 200) {
+  const row = await env.SETTA_DB.prepare(
+    `SELECT g.*, gm.role, gm.joined_at FROM gym_members gm
+     JOIN gyms g ON g.id = gm.gym_id
+     WHERE gm.gym_id = ? AND gm.user_id = ? AND gm.status = 'active'`,
+  ).bind(gymId, userId).first();
+  if (!row) return json({ error: "Gimnasio no encontrado." }, 404);
+  return json({ gym: serializeGym(row) }, status);
+}
+
+async function hasAnotherOwner(env, gymId, userId) {
+  const other = await env.SETTA_DB.prepare(
+    `SELECT 1 FROM gym_members
+     WHERE gym_id = ? AND user_id != ? AND role = 'owner' AND status = 'active' LIMIT 1`,
+  ).bind(gymId, userId).first();
+  return Boolean(other);
+}
+
+function pageParams(params) {
+  const limit = Math.min(50, Math.max(1, Number.parseInt(params.get("limit"), 10) || 25));
+  const offset = Math.min(100_000, Math.max(0, Number.parseInt(params.get("offset"), 10) || 0));
+  return { limit, offset };
+}
+
+function validateGym(body) {
+  const gym = {
+    name: String(body.name ?? "").replace(/\s+/g, " ").trim(),
+    brandColor: body.brandColor == null || body.brandColor === "" ? null : String(body.brandColor).trim().toLowerCase(),
+  };
+  if (gym.name.length < 2 || gym.name.length > 60) gym.error = "El nombre del gimnasio debe tener entre 2 y 60 caracteres.";
+  else if (gym.brandColor !== null && !/^#[0-9a-f]{6}$/.test(gym.brandColor)) gym.error = "El color debe ser un código como #ff9d2e.";
+  return gym;
+}
+
+function serializeGym(row) {
+  const staff = GYM_STAFF.includes(row.role);
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    brandColor: row.brand_color,
+    role: row.role,
+    joinedAt: row.joined_at,
+    // Only the people who invite see the code.
+    inviteCode: staff ? row.invite_code : null,
+  };
+}
+
+function inviteCode() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => INVITE_ALPHABET[byte & 31]).join("");
+}
+
+function normalizeInviteCode(value) {
+  const code = String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return code.length === 8 && [...code].every((character) => INVITE_ALPHABET.includes(character)) ? code : "";
+}
+
+function slugify(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+    .slice(0, 60);
 }
 
 function validateProfile(body) {

@@ -1,0 +1,174 @@
+// Check in a headless browser at a phone viewport: joining a gym from an invite
+// link, the owner's gym tab (QR, people, roles). SETTA_SCREENSHOTS=<dir> saves
+// a capture of each screen.
+import { spawn, execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const APP = (process.env.SETTA_URL || "http://127.0.0.1:8787/").replace(/\/?$/, "/");
+const PORT = 9353;
+const SHOTS = process.env.SETTA_SCREENSHOTS;
+const REPO = fileURLToPath(new URL("../..", import.meta.url));
+const RUN = `${Date.now()}-${randomBytes(3).toString("hex")}`;
+const browserPath = [
+  process.env.SETTA_BROWSER,
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].find((path) => path && existsSync(path));
+if (!browserPath) throw new Error("No Chromium browser found. Set SETTA_BROWSER to a Chrome, Chromium or Edge binary.");
+
+function cleanup() {
+  for (const sql of [
+    "DELETE FROM gyms WHERE id IN (SELECT gm.gym_id FROM gym_members gm JOIN users u ON u.id = gm.user_id WHERE u.email LIKE 'local-gymui-%@example.test')",
+    "DELETE FROM users WHERE email LIKE 'local-gymui-%@example.test'",
+  ]) {
+    execFileSync(process.execPath, [`${REPO}/node_modules/wrangler/bin/wrangler.js`, "d1", "execute", "SETTA_DB", "--local", "--command", sql], { cwd: REPO, stdio: "ignore" });
+  }
+}
+
+const profile = { age: 34, weightKg: 82, heightCm: 176, hasTrainedBefore: true, trainingMonths: 36, rirFamiliarity: "basic", primaryGoal: "strength", daysPerWeek: 4, sessionMinutes: 60, equipment: "commercial_gym", sleepHours: 7, hasLimitations: false, limitationsNote: "" };
+const owner = { email: `local-gymui-owner-${RUN}@example.test`, displayName: "Olga Dueña", password: randomBytes(18).toString("base64url") };
+const member = { email: `local-gymui-member-${RUN}@example.test`, displayName: "Mateo Socio", password: randomBytes(18).toString("base64url") };
+
+cleanup();
+// The owner and the gym are set up through the API; the member goes through the UI.
+const ownerCookie = await (async () => {
+  const response = await fetch(`${APP}api/auth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(owner) });
+  return response.headers.getSetCookie()[0].split(";")[0];
+})();
+const ownerApi = async (path, method, body) => (await fetch(`${APP}${path}`, { method, headers: { Cookie: ownerCookie, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined })).json();
+await ownerApi("api/training-profile", "PUT", profile);
+await ownerApi("api/training-profile", "PATCH", { action: "complete_navigation_tutorial" });
+const { gym } = await ownerApi("api/gyms", "POST", { name: `Fuerza Local ${RUN.slice(-4)}` });
+
+const browser = spawn(browserPath, ["--headless=new", ...(process.platform === "linux" ? ["--no-sandbox"] : []), `--remote-debugging-port=${PORT}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), "setta-gym-check-"))}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", "about:blank"], { stdio: "ignore" });
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let target;
+for (let attempt = 0; attempt < 40 && !target; attempt += 1) {
+  await sleep(250);
+  try { target = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((item) => item.type === "page"); } catch { /* starting */ }
+}
+const socket = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+let nextId = 0;
+const pending = new Map();
+const consoleErrors = [];
+socket.onmessage = (event) => {
+  const data = JSON.parse(event.data);
+  if (data.id && pending.has(data.id)) { pending.get(data.id)(data); pending.delete(data.id); }
+  if (data.method === "Log.entryAdded" && data.params.entry.level === "error") consoleErrors.push(data.params.entry.text);
+  if (data.method === "Runtime.exceptionThrown") consoleErrors.push(data.params.exceptionDetails.exception?.description || data.params.exceptionDetails.text);
+};
+const send = (method, params = {}) => new Promise((resolve) => { const id = (nextId += 1); pending.set(id, resolve); socket.send(JSON.stringify({ id, method, params })); });
+const evaluate = async (expression) => {
+  const reply = await send("Runtime.evaluate", { expression: `(async () => { const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const text = (selector) => document.querySelector(selector)?.textContent.replace(/\\s+/g, " ").trim() ?? null; ${expression} })()`, awaitPromise: true, returnByValue: true });
+  if (reply.result?.exceptionDetails) throw new Error(reply.result.exceptionDetails.exception?.description ?? JSON.stringify(reply.result.exceptionDetails));
+  return reply.result?.result?.value;
+};
+const shot = async (name) => {
+  if (!SHOTS) return;
+  await sleep(450);
+  const { result } = await send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(result.data, "base64"));
+};
+const go = async (url) => { await send("Page.navigate", { url }); await sleep(2200); };
+
+let failures = 0;
+const expect = (label, ok, detail = "") => { if (!ok) failures += 1; console.log(`${ok ? "OK   " : "FALLA"} ${label}${detail !== "" ? ` -> ${detail}` : ""}`); };
+
+try {
+  await send("Runtime.enable");
+  await send("Log.enable");
+  await send("Page.enable");
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+
+  // 1. Invite link before signing in.
+  await go(`${APP}?gym=${gym.inviteCode}`);
+  const auth = JSON.parse(await evaluate(`return JSON.stringify({ notice: text(".gym-invite-notice") });`));
+  expect("sin sesión, el acceso nombra al gimnasio que invita", auth.notice?.includes(gym.name), auth.notice);
+  await shot("01-invitacion-acceso");
+
+  // 2. The member signs up and lands on the join sheet.
+  await evaluate(`
+    const post = (path, method, body) => fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    await post("/api/auth/register", "POST", ${JSON.stringify(member)});
+    await post("/api/training-profile", "PUT", ${JSON.stringify(profile)});
+    await post("/api/training-profile", "PATCH", { action: "complete_navigation_tutorial" });
+  `);
+  await go(`${APP}?gym=${gym.inviteCode}`);
+  const sheet = JSON.parse(await evaluate(`return JSON.stringify({ title: text(".gym-modal h2"), notice: text(".gym-modal .notice"), url: location.search });`));
+  expect("hoja para unirse con el nombre del gimnasio", sheet.title === `Unirte a ${gym.name}`, sheet.title);
+  expect("la hoja explica qué verá el gimnasio", /no verán tus notas ni tus molestias/i.test(sheet.notice || ""), sheet.notice);
+  await shot("02-unirse");
+  const joined = JSON.parse(await evaluate(`
+    document.querySelector("#gym-join-form button[type=submit]").click();
+    await sleep(1500);
+    const out = { toast: text("#toast"), modal: Boolean(document.querySelector(".gym-modal")), url: location.search, tabs: document.querySelectorAll(".mobile-nav button").length };
+    document.querySelector(".avatar").click();
+    await sleep(600);
+    out.profileGym = text(".profile-gym");
+    return JSON.stringify(out);
+  `));
+  expect("al confirmar se une y limpia el enlace", /Ya eres parte/.test(joined.toast) && !joined.modal && joined.url === "", `${joined.toast} · ${joined.url}`);
+  expect("el socio no tiene la pestaña Gimnasio", joined.tabs === 4, joined.tabs);
+  expect("el perfil muestra su gimnasio y su rol", joined.profileGym?.includes(gym.name) && joined.profileGym.includes("Socio"), joined.profileGym);
+  await shot("03-perfil-socio");
+
+  // 3. The owner's gym tab.
+  await evaluate(`await fetch("/api/auth/logout", { method: "POST" }); await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ email: owner.email, password: owner.password })}) });`);
+  await go(APP);
+  const panel = JSON.parse(await evaluate(`
+    const out = { tabs: [...document.querySelectorAll(".mobile-nav button")].map((button) => button.textContent.trim()) };
+    document.querySelector(".mobile-nav [data-tab=gym]").click();
+    await sleep(1200);
+    out.title = text(".page-title");
+    out.qr = document.querySelector(".invite-qr svg path")?.getAttribute("d").length || 0;
+    out.code = text(".invite-code");
+    out.members = [...document.querySelectorAll(".member-row strong")].map((node) => node.textContent);
+    out.overflow = document.documentElement.scrollWidth > innerWidth;
+    return JSON.stringify(out);
+  `));
+  expect("el dueño tiene la pestaña Gimnasio", panel.tabs.at(-1) === "Gimnasio" && panel.tabs.length === 5, panel.tabs.join(", "));
+  expect("QR y código de invitación", panel.qr > 500 && panel.code?.replace(" ", "") === gym.inviteCode, `${panel.code} · ${panel.qr}`);
+  expect("la lista incluye al socio nuevo", panel.members.includes(member.displayName), panel.members.join(", "));
+  expect("sin desborde horizontal", !panel.overflow);
+  await shot("04-gimnasio-dueno");
+
+  const role = JSON.parse(await evaluate(`
+    [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)})).querySelector("[data-action=gym-member-role]").click();
+    await sleep(500);
+    const out = { sheet: text(".gym-modal h2"), disabled: document.querySelector("[data-action=gym-role-save]").disabled };
+    document.querySelector("[data-action=gym-role-pick][data-role=coach]").click();
+    await sleep(200);
+    return JSON.stringify(out);
+  `));
+  await shot("05-rol");
+  const saved = JSON.parse(await evaluate(`
+    document.querySelector("[data-action=gym-role-save]").click();
+    await sleep(1200);
+    const out = { toast: text("#toast"), row: [...document.querySelectorAll(".member-row")].find((row) => row.textContent.includes(${JSON.stringify(member.displayName)}))?.textContent };
+    document.querySelector("[data-action=gym-filter][data-filter=staff]").click();
+    await sleep(1000);
+    out.staff = [...document.querySelectorAll(".member-row strong")].map((node) => node.textContent);
+    out.fatal = document.body.innerText.includes("Necesitamos recargar");
+    return JSON.stringify(out);
+  `));
+  expect("la hoja de rol empieza sin cambios", role.sheet === member.displayName && role.disabled);
+  expect("el dueño nombra entrenador al socio", /ahora es entrenador/.test(saved.toast) && saved.row?.includes("Entrenador"), saved.toast);
+  expect("el filtro Equipo muestra dueño y entrenador", saved.staff.length === 2 && saved.staff.includes(member.displayName), saved.staff.join(", "));
+  const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));
+  expect("sin pantalla de error ni errores en consola", !saved.fatal && errors.length === 0, errors.join(" || "));
+} finally {
+  socket.close();
+  browser.kill();
+  cleanup();
+}
+console.log(failures ? `RESULTADO: ${failures} comprobacion(es) fallan` : "RESULTADO: todas las comprobaciones pasan");
+process.exit(failures ? 1 : 0);
