@@ -31,7 +31,18 @@ npm run dev                # wrangler dev → http://localhost:8787
 npm run check              # node --check src/worker.js (lo único que valida CI)
 ```
 
-No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
+No hay tests unitarios. Con `npm run dev` levantado, `scripts/checks/` tiene comprobaciones de extremo a extremo contra la D1 local, en un navegador sin interfaz (Edge, Chrome o Chromium; `SETTA_BROWSER` indica la ruta si no lo encuentra):
+
+```bash
+node scripts/checks/catalog.mjs          # catálogo sin alias duplicados (no necesita servidor)
+node scripts/checks/catalog-ui.mjs       # sugerencias, última vez, Coach y métricas
+node scripts/checks/tutorial.mjs         # los 12 pasos del tutorial
+node scripts/checks/motion.mjs           # qué se anima en cada interacción
+node scripts/checks/service-worker.mjs   # caché, modo sin red y CSP
+node scripts/checks/session-expiry.mjs   # caducidad de sesiones
+```
+
+Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. Al añadir un flujo, añade o amplía su comprobación. Para probar la API a mano, usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
 
 ## Reglas técnicas
 
