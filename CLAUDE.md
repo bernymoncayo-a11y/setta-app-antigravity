@@ -13,6 +13,7 @@ Lee `docs/CLAUDE_HANDOFF.md` antes de cambiar flujos de producto, datos o despli
 ## Cómo trabajar
 
 - Habla con Bernardo en español, de forma directa. Prioriza una interfaz fluida en iPhone, con foco y contenido visibles en cada paso.
+- Mantén la estructura visual y el flujo con Figma: toda pantalla o componente nuevo usa los tokens y estilos del sistema de diseño, y se añade o actualiza en la página «Pantallas» del archivo de Figma en el mismo trabajo.
 - Conserva la separación por `user_id`. Nunca pongas perfiles, sesiones, molestias, credenciales, tokens o exportaciones de chats en Git.
 - Preserva el borrador de entrenamiento al cambiar de pantalla. El tutorial muestra una sesión de ejemplo y no debe escribirla en la base; al salir restaura la sesión y la pestaña previas.
 - Mantén pesos decimales con coma o punto, edición posterior, reutilización de rutinas y el guardado solo al completar las series. La explicación y el foco de RIR deben señalar el campo real.
@@ -34,9 +35,11 @@ No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` co
 
 ## Reglas técnicas
 
-- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0004` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
+- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0005` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
 - API: el JSON va en camelCase y la base en snake_case; la conversión está en `serialize*`. Toda consulta filtra por `user_id`, y para editar o borrar se usa `WHERE id = ? AND user_id = ?`.
 - Idempotencia: `POST /api/workouts` usa `saveToken`, con `UNIQUE(user_id, save_token)`. La transferencia desde Sites usa `sites-transfer-<sourceId>`.
+- Ejercicios: el catálogo es `public/exercises.json` (nombre, grupo muscular, equipamiento y alias); añadir un ejercicio o un alias es un cambio de código, sin migración. Cada serie guarda `exercise_slug`; un nombre que el catálogo no conoce sigue funcionando como texto libre. `exerciseKey()` está duplicada en `src/worker.js` y `public/app.js` y las dos copias deben ser idénticas.
+- Coach: las reglas de progresión están en `coachPlan()` y los avisos semanales en `coachInsights()`, ambos en `public/app.js`. Cualquier cambio debe poder explicarse al socio en una frase.
 - HTML: todo texto del usuario pasa por `escapeHtml()` antes de entrar en las plantillas de `app.js`.
 - Render: `render()` genera HTML y `patch()` actualiza el DOM que ya existe; no reemplaces `app.innerHTML`, porque reinicia animaciones, foco y scroll. `data-key` da identidad a un nodo (si la clave cambia se recrea y repite su animación de entrada), `data-style` aplica estilos dinámicos con `setProperty()` (las plantillas no llevan atributos `style`) y `data-exit` anima la salida. Los eventos se delegan una sola vez en `installEvents()`.
 - Diseño: colores, tipografía, espaciado, radios y movimiento salen de los tokens de `:root` en `styles.css`, reflejados como variables en el archivo de Figma «SETTA · Sistema de diseño». Texto de interfaz de 11 px como mínimo, iconos con `icon()` y animaciones de entrada solo con `transform` y `opacity`.
@@ -60,4 +63,4 @@ No hay suite de tests. Para probar la API, levanta `npm run dev` y usa `curl` co
 - `docs/SECURITY.md`: controles y riesgos abiertos.
 - `docs/SITES_API_CONTRACT.md`: contrato histórico de la demo.
 - `docs/PRODUCT_ROADMAP.md`: análisis de competidores, propuesta para vender SETTA a gimnasios independientes y hoja de ruta por fases. Es un documento vivo: actualízalo al investigar una app o al empezar o terminar un punto de la hoja de ruta.
-- Figma «SETTA · Sistema de diseño» (`https://www.figma.com/design/X1wr5oQxnUZGDofmsQi5OF`): colección de variables `SETTA` y estilos de texto `SETTA/*` que reflejan los tokens de `styles.css`; cada variable lleva su nombre CSS. Los estilos usan Inter porque SF Pro no está disponible al escribir desde el conector. Si cambias un token en el código, cámbialo también allí.
+- Figma «SETTA · Sistema de diseño» (`https://www.figma.com/design/X1wr5oQxnUZGDofmsQi5OF`): colección de variables `SETTA` y estilos de texto `SETTA/*` que reflejan los tokens de `styles.css`; cada variable lleva su nombre CSS. La página «Fundamentos» muestra los tokens y «Pantallas» las pantallas de la app (por ahora Progreso y Registro de ejercicio). Los estilos usan Inter porque SF Pro no está disponible al escribir desde el conector. Si cambias un token en el código, cámbialo también allí.
