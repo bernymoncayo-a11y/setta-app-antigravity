@@ -57,6 +57,11 @@ const state = {
   calendarDirection: "none",
   pendingDeleteId: null,
   migrationToken: new URLSearchParams(location.search).get("sites_migration"),
+  // ?reset=TOKEN from the recovery mail, whether this deployment can send
+  // that mail, and the address the last one was asked for.
+  resetToken: new URLSearchParams(location.search).get("reset"),
+  recovery: false,
+  forgotSentTo: null,
   // Gyms the user belongs to, and the one whose panel and brand are shown.
   gyms: [],
   gymId: null,
@@ -495,7 +500,7 @@ async function api(path, options = {}) {
     headers: options.body ? { "Content-Type": "application/json", ...(options.headers || {}) } : options.headers,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "No se pudo completar la solicitud.");
+  if (!response.ok) throw Object.assign(new Error(data.error || "No se pudo completar la solicitud."), { data });
   return data;
 }
 
@@ -654,10 +659,22 @@ async function boot() {
   const catalogReady = loadCatalog();
   const invitePreview = loadInvitePreview();
   try {
-    const { user } = await api("/api/auth/me");
-    state.user = user;
-    await claimSitesMigrationSafely();
-    await loadData();
+    const me = await api("/api/auth/me").catch((error) => error.data || {});
+    state.recovery = Boolean(me.passwordRecovery);
+    // A recovery link goes first: it asks for the new password even when this
+    // browser still has a session.
+    if (state.resetToken) {
+      state.authMode = "reset";
+      // The token leaves the address bar and the history at once.
+      const params = new URLSearchParams(location.search);
+      params.delete("reset");
+      const query = params.toString();
+      history.replaceState({}, "", `${location.pathname}${query ? `?${query}` : ""}${location.hash}`);
+    } else if (me.user) {
+      state.user = me.user;
+      await claimSitesMigrationSafely();
+      await loadData();
+    }
   } catch {
     state.user = null;
   } finally {
@@ -765,28 +782,50 @@ function render() {
 }
 
 function renderAuth() {
-  const register = state.authMode === "register";
+  const mode = state.authMode;
+  const register = mode === "register";
   navigation.key = null;
+  // Recovering access takes the card over: asking for the link, and choosing
+  // the new password when the link from the mail is opened.
+  const recovering = mode === "forgot" || mode === "reset";
+  const head = mode === "forgot" ? ["Recupera tu acceso.", "Escribe el correo de tu cuenta y te enviaremos un enlace para elegir una contraseña nueva."]
+    : mode === "reset" ? ["Elige tu contraseña nueva.", "Al guardarla se cerrarán las sesiones que tengas abiertas en otros dispositivos."]
+    : ["Tu progreso es solo tuyo.", "Entra para registrar sesiones, reutilizar rutinas y recibir recomendaciones basadas en tus datos reales."];
+  const email = '<label class="field" data-key="auth-email">Correo<input name="email" type="email" autocomplete="email" required /></label>';
+  const form = mode === "forgot" && state.forgotSentTo
+    ? `<div class="notice auth-solo auth-sent" data-key="auth-sent" role="status"><strong>Revisa tu correo.</strong><br>Si ${escapeHtml(state.forgotSentTo)} tiene una cuenta en SETTA, acabamos de enviarle un enlace. Caduca en 60 minutos y solo sirve el más reciente. Si no lo ves, busca en el correo no deseado.</div>`
+    : mode === "forgot" ? `<form id="auth-form" class="form-grid auth-solo">${email}<button class="btn full" type="submit">Enviarme el enlace</button></form>`
+    : mode === "reset" ? `<form id="auth-form" class="form-grid auth-solo">
+        <label class="field" data-key="auth-new-password">Contraseña nueva<input name="password" type="password" autocomplete="new-password" minlength="10" required /><small>Mínimo 10 caracteres.</small></label>
+        <label class="field" data-key="auth-confirm">Repítela<input name="confirm" type="password" autocomplete="new-password" minlength="10" required /></label>
+        <button class="btn full" type="submit">Guardar contraseña</button>
+      </form>`
+    : `<form id="auth-form" class="form-grid">
+        ${register ? '<label class="field" data-key="auth-name">Nombre<input name="displayName" autocomplete="name" required /></label>' : ""}
+        ${email}
+        <label class="field" data-key="auth-password">Contraseña<input name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" minlength="10" required /><small>Mínimo 10 caracteres.</small></label>
+        ${!register && state.recovery ? '<button type="button" class="btn ghost link auth-forgot" data-key="auth-forgot" data-auth-mode="forgot">¿Olvidaste tu contraseña?</button>' : ""}
+        <button class="btn full" type="submit">${register ? "Crear mi cuenta" : "Continuar"}</button>
+      </form>`;
   patch(app, `
     <main class="auth-shell" data-key="auth" data-exit>
       <section class="auth-card">
         ${brandLockup()}
         <p class="eyebrow">SETTA</p>
-        <h1>Tu progreso es solo tuyo.</h1>
-        <p class="muted">Entra para registrar sesiones, reutilizar rutinas y recibir recomendaciones basadas en tus datos reales.</p>
-        ${state.migrationToken ? '<div class="notice migration-ready"><strong>Tus datos de la demo están listos.</strong><br>Entra o crea tu cuenta y SETTA los vinculará automáticamente.</div>' : ""}
-        ${state.gymInvite.preview ? `<div class="notice migration-ready gym-invite-notice"><strong>Te invitaron a ${escapeHtml(state.gymInvite.preview.name)}.</strong><br>Entra o crea tu cuenta para unirte.</div>` : ""}
-        <div class="auth-tabs" data-style="--auth-index:${register ? 1 : 0}">
+        <h1>${head[0]}</h1>
+        <p class="muted">${head[1]}</p>
+        ${state.migrationToken && !recovering ? '<div class="notice migration-ready"><strong>Tus datos de la demo están listos.</strong><br>Entra o crea tu cuenta y SETTA los vinculará automáticamente.</div>' : ""}
+        ${state.gymInvite.preview && !recovering ? `<div class="notice migration-ready gym-invite-notice"><strong>Te invitaron a ${escapeHtml(state.gymInvite.preview.name)}.</strong><br>Entra o crea tu cuenta para unirte.</div>` : ""}
+        ${recovering ? "" : `<div class="auth-tabs" data-style="--auth-index:${register ? 1 : 0}">
           <span class="auth-liquid" aria-hidden="true"></span>
           <button type="button" class="${register ? "" : "active"}" data-auth-mode="login">Entrar</button>
           <button type="button" class="${register ? "active" : ""}" data-auth-mode="register">Crear cuenta</button>
-        </div>
-        <form id="auth-form" class="form-grid">
-          ${register ? '<label class="field" data-key="auth-name">Nombre<input name="displayName" autocomplete="name" required /></label>' : ""}
-          <label class="field" data-key="auth-email">Correo<input name="email" type="email" autocomplete="email" required /></label>
-          <label class="field" data-key="auth-password">Contraseña<input name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" minlength="10" required /><small>Mínimo 10 caracteres.</small></label>
-          <button class="btn full" type="submit">${register ? "Crear mi cuenta" : "Continuar"}</button>
-        </form>
+        </div>`}
+        ${form}
+        ${recovering ? `<div class="auth-back" data-key="auth-back">
+          ${mode === "reset" && state.recovery ? '<button type="button" class="btn ghost" data-auth-mode="forgot">Pedir otro enlace</button>' : ""}
+          <button type="button" class="btn ghost" data-auth-mode="login">${icon("arrow-left")}Volver a entrar</button>
+        </div>` : ""}
       </section>
     </main>
   `);
@@ -794,17 +833,27 @@ function renderAuth() {
 
 async function handleAuth(event) {
   event.preventDefault();
-  const form = new FormData(event.target);
-  const body = Object.fromEntries(form.entries());
+  const mode = state.authMode;
+  const body = Object.fromEntries(new FormData(event.target).entries());
+  if (mode === "reset" && body.password !== body.confirm) return toast("Las dos contraseñas no coinciden.", "error");
   const button = event.target.querySelector("button[type=submit]");
   button.disabled = true;
   try {
-    const path = state.authMode === "register" ? "/api/auth/register" : "/api/auth/login";
-    const { user } = await api(path, { method: "POST", body: JSON.stringify(body) });
+    if (mode === "forgot") {
+      await api("/api/auth/password/forgot", { method: "POST", body: JSON.stringify({ email: body.email }) });
+      state.forgotSentTo = body.email.trim();
+      renderAuth();
+      return;
+    }
+    const path = mode === "register" ? "/api/auth/register" : mode === "reset" ? "/api/auth/password/reset" : "/api/auth/login";
+    const { user } = await api(path, { method: "POST", body: JSON.stringify(mode === "reset" ? { token: state.resetToken, password: body.password } : body) });
     state.user = user;
+    state.resetToken = null;
+    state.authMode = "login";
     await claimSitesMigrationSafely();
     await loadData();
     render();
+    if (mode === "reset") toast("Contraseña actualizada. Ya estás dentro.");
   } catch (error) {
     toast(error.message, "error");
     button.disabled = false;
@@ -2467,7 +2516,13 @@ function installEvents() {
   app.addEventListener("click", (event) => {
     const authMode = event.target.closest("[data-auth-mode]");
     if (authMode) {
-      state.authMode = authMode.dataset.authMode;
+      const next = authMode.dataset.authMode;
+      // Backing out of a recovery link returns to whatever session this
+      // browser already had; the token is gone from the address by now.
+      if (state.authMode === "reset" && next === "login") { location.reload(); return; }
+      state.authMode = next;
+      state.resetToken = null;
+      state.forgotSentTo = null;
       renderAuth();
       return;
     }
@@ -2791,6 +2846,7 @@ async function logout() {
   state.assignedRoutines = [];
   state.modal = null;
   state.authMode = "login";
+  state.forgotSentTo = null;
   state.train = emptyTrain();
   render();
 }

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --var RESEND_API_KEY:local-dev --var MAIL_FROM:no-reply@example.test --var MAIL_API_URL:http://127.0.0.1:8789/emails",
     "deploy": "wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply SETTA_DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply SETTA_DB --remote",

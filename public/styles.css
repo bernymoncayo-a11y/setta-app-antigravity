@@ -116,6 +116,11 @@ a { color: inherit; }
 .auth-tabs button.active { color: var(--color-accent-ink); }
 .auth-liquid { position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / 2); border-radius: var(--radius-sm); background: var(--gradient-accent); box-shadow: var(--shadow-accent), inset 0 1px 0 rgba(255,255,255,.35); transform: translateX(calc(var(--auth-index) * 100%)); transition: transform var(--duration-slow) var(--ease-out); }
 .migration-ready { margin-top: 18px; }
+/* Password recovery: the card without the Entrar / Crear cuenta tabs. */
+.auth-solo { margin-top: var(--space-6); }
+.auth-forgot { justify-self: start; margin-block: -8px -4px; font-size: var(--text-small); }
+.auth-sent { animation: rise-in var(--duration-slow) var(--ease-out) both; }
+.auth-back { display: grid; gap: var(--space-1); margin-top: var(--space-3); }
 
 /* Forms */
 .form-grid { display: grid; gap: var(--space-4); }

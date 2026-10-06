@@ -1,6 +1,6 @@
 # Mercado y hoja de ruta de SETTA
 
-Actualizado: 6 de octubre de 2026 (fase 0: descanso, libras y límite de intentos). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
+Actualizado: 6 de octubre de 2026 (recuperación de contraseña). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
 
 ## Objetivo
 
@@ -44,7 +44,7 @@ Los umbrales son hipótesis para tener con qué comparar, no cifras del sector.
 
 ### Qué hace falta antes de la etapa 1
 
-- **Recuperar la contraseña.** Con miles de usuarios será la primera causa de soporte.
+- **Activar la recuperación de contraseña.** Con miles de usuarios será la primera causa de soporte. El flujo está hecho; falta un dominio propio verificado en Resend y sus dos secretos en Cloudflare, y probar un correo real.
 - **Cuentas de gimnasio:** hechas (puntos 1.1 a 1.4). Falta probarlas con el dueño y los entrenadores del primer gimnasio, en un iPhone real.
 - **Términos, privacidad y consentimiento** conforme a la ley de protección de datos de Ecuador. Las notas de molestias son datos sensibles. Hay que revisarlo con un abogado.
 - **Infraestructura de pago.** El plan gratuito de Cloudflare limita las peticiones diarias y las lecturas de la base; hoy cada archivo estático cuenta como petición y `GET /api/workouts` devuelve todo el historial en cada carga. El panel del gimnasio lee del orden de 350.000 filas por apertura con 3.000 socios y 1.200 activos en la semana (los récords recorren el último año de quienes entrenaron), así que con el plan gratuito apenas aguanta una docena de aperturas al día. Antes del piloto: plan de pago de Workers, historial paginado y un dominio propio.
@@ -148,7 +148,7 @@ Lo que falta para competir:
 - **El Coach no conversa ni revisa la semana por su cuenta.** Ver «Coach con IA».
 - **Sin peso corporal ni medidas en el tiempo**; el perfil guarda un único valor.
 - **Solo español y hora de Ecuador.** El idioma (`es-EC`) y la zona horaria (`America/Guayaquil`) están fijos en `public/app.js`.
-- **Cuenta incompleta para vender:** hay límite de intentos en el acceso y en los códigos de invitación, pero no recuperación de contraseña ni verificación de correo (esperan a elegir un proveedor de correo), ni términos, política de privacidad, exportación o borrado de datos.
+- **Cuenta incompleta para vender:** hay límite de intentos y la recuperación de contraseña por correo está hecha, pero apagada hasta tener un dominio y los secretos del correo; faltan la verificación de correo, los términos, la política de privacidad y la exportación o borrado de datos.
 
 ## Propuesta de producto
 
@@ -183,7 +183,7 @@ Riesgos:
 | 0.2 | Métricas del socio: récords, 1RM estimado, series semanales por grupo muscular, gráfico por ejercicio | Hevy, Fitbod | `app.js` | Mediano | Hecho |
 | 0.3 | «La vez anterior» al registrar, con la sugerencia del Coach | Strong, Hevy | Editor | Mediano | Hecho |
 | 0.4 | Coach por reglas: progresión según RIR y avisos de la semana | Alpha Progression, RP Hypertrophy | `app.js` | Mediano | Hecho |
-| 0.5 | Recuperación de contraseña y límite de intentos (hecho el límite; la recuperación espera al proveedor de correo) | Requisito del piloto | Worker, proveedor de correo | Mediano | Hecho en parte |
+| 0.5 | Recuperación de contraseña y límite de intentos (falta activar el correo en producción: dominio y secretos de Resend) | Requisito del piloto | Worker, proveedor de correo | Mediano | Hecho, sin activar |
 | 0.6 | Historial paginado y plan de pago de Cloudflare | Requisito del piloto | Worker, `app.js` | Mediano | Pendiente |
 | 0.7 | Libras como preferencia del perfil (falta confirmar qué usan los gimnasios de Quito) | Requisito del piloto | Perfil, formato | Mediano | Hecho |
 | 0.8 | Temporizador de descanso | Strong, Hevy | Editor | Pequeño | Hecho |
@@ -279,6 +279,7 @@ Consultadas el 5 de octubre de 2026. Varias comparativas son blogs de los propio
 ## Registro de cambios
 
 - 5 oct 2026: primera versión. Tres familias de competidores, cifras de mercado, inventario de SETTA y hoja de ruta en cuatro fases.
+- 6 oct 2026 (recuperación de contraseña): hecho el resto del 0.5 con Resend como proveedor (migración 0009). Queda apagado en producción hasta que haya un dominio verificado y los secretos `RESEND_API_KEY` y `MAIL_FROM`; nunca se ha enviado un correo real. Las pantallas no están en Figma porque el conector agotó sus llamadas del mes.
 - 6 oct 2026 (fase 0): hechos el 0.8 (temporizador de descanso) y el 0.7 (libras, migración 0007), y el límite de intentos del 0.5 (migración 0008). La recuperación de contraseña espera a elegir un proveedor de correo. El 0.6 queda para rediseñarlo con el plan de pago de Cloudflare.
 - 6 oct 2026 (gimnasios): hechos los puntos 1.1 a 1.3 y el nombre y color del 1.4. Migraciones 0005 (gimnasios y miembros) y 0006 (rutinas). Falta el logo del gimnasio, probarlo en un iPhone y en la PWA instalada, y validarlo con el dueño y los entrenadores del primer piloto.
 - 6 oct 2026: plan de pilotos en Quito (dos gimnasios de musculación, 3.000 y 6.000 usuarios). Hechos los puntos 0.1 a 0.4: catálogo, métricas, «la vez anterior» y Coach por reglas. Diseño y costes del Coach con IA. El inglés pasa a la fase 3.

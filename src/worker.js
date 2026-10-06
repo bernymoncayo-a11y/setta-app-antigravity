@@ -20,12 +20,12 @@ const SITES_MIGRATION_PUBLIC_JWK = {
 };
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     try {
       if (url.pathname.startsWith("/api/")) {
-        return await handleApi(request, env, url);
+        return await handleApi(request, env, url, ctx);
       }
 
       return secureAssetResponse(await env.ASSETS.fetch(request));
@@ -36,7 +36,7 @@ export default {
   },
 };
 
-async function handleApi(request, env, url) {
+async function handleApi(request, env, url, ctx) {
   if (request.method === "POST" && url.pathname === "/api/auth/register") {
     return register(request, env);
   }
@@ -45,6 +45,12 @@ async function handleApi(request, env, url) {
   }
   if (request.method === "POST" && url.pathname === "/api/auth/logout") {
     return logout(request, env);
+  }
+  if (request.method === "POST" && url.pathname === "/api/auth/password/forgot") {
+    return requestPasswordReset(request, env, url, ctx);
+  }
+  if (request.method === "POST" && url.pathname === "/api/auth/password/reset") {
+    return resetPassword(request, env);
   }
 
   if (url.pathname === "/api/migrations/sites/prepare") {
@@ -58,11 +64,15 @@ async function handleApi(request, env, url) {
   }
 
   const user = await requireUser(request, env);
-  if (user instanceof Response) return user;
 
+  // Signed in or not, the answer says whether this deployment can send the
+  // recovery mail, so the sign-in screen only offers it when it works.
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
-    return json({ user: publicUser(user) });
+    const passwordRecovery = mailConfigured(env);
+    if (user instanceof Response) return json({ ...(await user.json()), passwordRecovery }, user.status);
+    return json({ user: publicUser(user), passwordRecovery });
   }
+  if (user instanceof Response) return user;
 
   if (request.method === "POST" && url.pathname === "/api/migrations/sites/claim") {
     return claimSitesMigration(request, env, user);
@@ -184,6 +194,130 @@ async function logout(request, env) {
   return response;
 }
 
+// Password recovery. The link in the mail carries a random token that works
+// once and for RESET_MINUTES; the database keeps only its SHA-256.
+const RESET_MINUTES = 60;
+
+async function requestPasswordReset(request, env, url, ctx) {
+  if (!mailConfigured(env)) return json({ error: "La recuperación por correo todavía no está activa." }, 503);
+  const body = await readJson(request);
+  const email = normalizeEmail(body.email);
+  if (!email) return json({ error: "Escribe un correo válido." }, 400);
+
+  // Every request counts and gets the same answer, with or without an
+  // account, so nothing here tells which emails are registered.
+  const limits = await rateSubjects(request, { "forgot-email": `email:${email}`, "forgot-ip": "ip" });
+  const blocked = await rateLimited(env, limits);
+  if (blocked) return blocked;
+  await countAttempt(env, limits);
+
+  const user = await env.SETTA_DB.prepare(
+    "SELECT id, email, display_name FROM users WHERE email = ? COLLATE NOCASE",
+  ).bind(email).first();
+  if (user) {
+    const token = randomToken(32);
+    await env.SETTA_DB.prepare(
+      `INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT(user_id) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at, created_at = CURRENT_TIMESTAMP`,
+    ).bind(user.id, await sha256(token), sqliteTimestamp(Date.now() + RESET_MINUTES * 60_000)).run();
+    // Sent after the answer, so a slow mail provider does not delay it.
+    ctx.waitUntil(
+      sendMail(env, passwordResetMail(user, `${url.origin}/?reset=${token}`))
+        .catch((error) => console.error("SETTA password reset mail failed", error)),
+    );
+  }
+  return json({ ok: true });
+}
+
+async function resetPassword(request, env) {
+  const limits = await rateSubjects(request, { "reset-ip": "ip" });
+  const blocked = await rateLimited(env, limits);
+  if (blocked) return blocked;
+
+  const body = await readJson(request);
+  const token = typeof body.token === "string" ? body.token : "";
+  const password = String(body.password || "");
+  if (password.length < 10) return json({ error: "La contraseña necesita al menos 10 caracteres." }, 400);
+
+  const invalid = () => json({ error: "Este enlace ya no sirve. Pide uno nuevo." }, 400);
+  const tokenHash = token && token.length <= 100 ? await sha256(token) : null;
+  const reset = tokenHash ? await env.SETTA_DB.prepare(
+    `SELECT u.id, u.email, u.display_name, u.created_at
+     FROM password_resets r
+     JOIN users u ON u.id = r.user_id
+     WHERE r.token_hash = ? AND datetime(r.expires_at) > CURRENT_TIMESTAMP`,
+  ).bind(tokenHash).first() : null;
+  if (!reset) {
+    await countAttempt(env, limits);
+    return invalid();
+  }
+  // The link works once: only the request that deletes it goes on.
+  const claimed = await env.SETTA_DB.prepare(
+    "DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?",
+  ).bind(reset.id, tokenHash).run();
+  if (!claimed.meta.changes) return invalid();
+
+  const salt = randomToken(16);
+  const passwordHash = await hashPassword(password, salt);
+  // Whoever knew the old password is signed out everywhere.
+  await env.SETTA_DB.batch([
+    env.SETTA_DB.prepare(
+      "UPDATE users SET password_hash = ?, password_salt = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    ).bind(passwordHash, salt, reset.id),
+    env.SETTA_DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(reset.id),
+  ]);
+  // A sign-in blocked by wrong passwords opens again with the new one.
+  await clearAttempts(env, await rateSubjects(request, { "login-email": `email:${reset.email.toLowerCase()}` }));
+
+  return issueSession(json({ user: publicUser(reset) }), env, reset.id);
+}
+
+// Mail goes out through Resend's HTTP API with two Worker secrets:
+// RESEND_API_KEY and MAIL_FROM (an address on a domain verified there).
+// Without them recovery stays off. MAIL_API_URL only exists so local
+// development can point at a stand-in server.
+const MAIL_API_URL = "https://api.resend.com/emails";
+
+function mailConfigured(env) {
+  return Boolean(env.RESEND_API_KEY && env.MAIL_FROM);
+}
+
+async function sendMail(env, { to, subject, text, html }) {
+  const response = await fetch(env.MAIL_API_URL || MAIL_API_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject, text, html }),
+  });
+  if (!response.ok) throw new Error(`Mail provider answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+}
+
+function passwordResetMail(user, link) {
+  const name = user.display_name.trim().split(/\s+/)[0];
+  const lead = "Recibimos una solicitud para cambiar la contraseña de tu cuenta de SETTA.";
+  const fine = `El enlace sirve una sola vez y caduca en ${RESET_MINUTES} minutos. Si no lo pediste, ignora este correo: tu contraseña sigue siendo la misma.`;
+  const font = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  return {
+    to: user.email,
+    subject: "Elige una contraseña nueva para SETTA",
+    text: `Hola, ${name}:\n\n${lead} Abre este enlace para elegir una nueva:\n\n${link}\n\n${fine}\n\nSETTA by VENTOR`,
+    html: `<!doctype html><html lang="es"><body style="margin:0;padding:32px 16px;background:#08090c;${font}">
+<div style="max-width:440px;margin:0 auto;padding:28px 24px;border:1px solid #20252d;border-radius:20px;background:#111419;color:#c5c9d0;font-size:15px;line-height:1.55">
+<p style="margin:0;color:#ff9d2e;font-size:11px;font-weight:700;letter-spacing:.12em">SETTA</p>
+<h1 style="margin:8px 0 0;color:#f7f4ef;font-size:24px;line-height:1.2">Elige una contraseña nueva</h1>
+<p style="margin:16px 0 0">Hola, ${escapeHtml(name)}. ${lead}</p>
+<p style="margin:24px 0 0"><a href="${link}" style="display:inline-block;padding:14px 22px;border-radius:14px;background:#ff9d2e;color:#1a0c02;font-weight:700;text-decoration:none">Cambiar mi contraseña</a></p>
+<p style="margin:24px 0 0;color:#8f959f;font-size:13px">${fine}</p>
+<p style="margin:12px 0 0;color:#8f959f;font-size:13px;word-break:break-all">Si el botón no abre, copia este enlace en tu navegador:<br>${link}</p>
+</div>
+<p style="margin:16px 0 0;color:#8f959f;font-size:11px;text-align:center;letter-spacing:.12em">SETTA BY VENTOR</p>
+</body></html>`,
+  };
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+}
+
 // Attempt limits. Each rule allows max hits per subject in a fixed window of
 // minutes; past that the route answers 429 until the window ends. Members of
 // a gym often share its Wi-Fi, so the per-IP rules leave room for a whole
@@ -194,6 +328,9 @@ const RATE_LIMITS = {
   "register-ip": { max: 60, minutes: 60 },
   "invite-ip": { max: 20, minutes: 15 },
   "join-user": { max: 10, minutes: 15 },
+  "forgot-email": { max: 3, minutes: 60 },
+  "forgot-ip": { max: 30, minutes: 60 },
+  "reset-ip": { max: 20, minutes: 15 },
 };
 
 // [rule, subject hash] pairs. "ip" stands for the caller's CF-Connecting-IP; a
