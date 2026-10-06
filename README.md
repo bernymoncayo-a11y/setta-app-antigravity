@@ -2,7 +2,7 @@
 
 Aplicación de seguimiento, progreso y coaching de entrenamiento de Bernardo Lupera.
 
-La aplicación se publica desde la rama `source-migration` en Cloudflare Workers + D1: https://setta-app.setta-bernymoncayo.workers.dev/. La versión de ChatGPT Sites permanece como demo y respaldo. La rama predeterminada `main` puede estar atrasada.
+La aplicación se publica desde la rama `source-migration` en Cloudflare Workers + D1: https://setta-app.setta-bernymoncayo.workers.dev/. La versión de ChatGPT Sites permanece como demo y respaldo. `source-migration` es la rama predeterminada; `main` solo guarda puntos de control de la migración.
 
 ## Estado
 

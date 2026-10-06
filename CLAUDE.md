@@ -5,7 +5,7 @@ Lee `docs/CLAUDE_HANDOFF.md` antes de cambiar flujos de producto, datos o despli
 ## Fuente de verdad
 
 - Repositorio privado: `bernymoncayo-a11y/setta-app`.
-- Rama de producción y de desarrollo actual: `source-migration`. La rama predeterminada `main` puede estar atrasada. Confirma la rama antes de editar o publicar.
+- Rama de producción, de desarrollo y predeterminada del repositorio: `source-migration`. `main` solo guarda puntos de control de la migración (bundles de Git), no comparte historial con `source-migration` y no debe usarse como base ni fusionarse. Confirma la rama antes de editar o publicar.
 - Producción: `https://setta-app.setta-bernymoncayo.workers.dev/`.
 - `public/app.js`: interfaz y estado en JavaScript sin framework; `public/styles.css`: diseño móvil/PWA; `public/service-worker.js`: caché; `src/worker.js`: API de Cloudflare; `migrations/`: esquema D1.
 - `recovery/sites-production/` conserva una captura de la demo anterior. La demo en ChatGPT Sites debe seguir disponible como respaldo.
