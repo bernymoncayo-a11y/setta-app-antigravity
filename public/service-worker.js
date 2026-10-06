@@ -1,5 +1,5 @@
-const CACHE_VERSION = "setta-shell-v13-fluid-ui";
-const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
+const CACHE_VERSION = "setta-shell-v14-exercise-catalog";
+const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/exercises.json", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE_VERSION).then((cache) => cache.addAll(SHELL)));
@@ -32,7 +32,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Keep the installed app's interface fresh while retaining offline fallback.
-  if (url.pathname === "/app.js" || url.pathname === "/styles.css") {
+  if (url.pathname === "/app.js" || url.pathname === "/styles.css" || url.pathname === "/exercises.json") {
     event.respondWith(
       fetch(request, { cache: "no-store" }).then((response) => {
         if (response.ok) {

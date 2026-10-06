@@ -280,6 +280,20 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
 .set-row .field { gap: 4px; color: var(--color-text-3); font-size: var(--text-caption); letter-spacing: .04em; }
 .set-row input { min-height: 44px; padding: 8px 6px; background-color: var(--color-surface-1); font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
 .set-label { display: grid; place-items: center; height: 44px; color: var(--color-text-3); font-size: var(--text-small); font-weight: 700; }
+.exercise-suggestions { display: grid; gap: 4px; padding: 6px; border: 1px solid var(--color-line-strong); border-radius: var(--radius-lg); background: var(--color-surface-2); animation: rise-in var(--duration-base) var(--ease-out) both; }
+.exercise-name { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.exercise-suggestions button { display: grid; gap: 1px; padding: 8px 12px; border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; transition: background-color var(--duration-fast) ease; }
+.exercise-suggestions button:active { background: var(--color-surface-3); }
+.exercise-suggestions strong { font-weight: 600; }
+.exercise-suggestions small { color: var(--color-text-3); font-size: var(--text-small); }
+.coach-note { display: flex; align-items: flex-start; gap: 10px; animation: rise-in var(--duration-base) var(--ease-out) both; }
+.coach-note .icon, .last-time p .icon, .insights .icon { margin-top: 2px; color: var(--color-accent); }
+.last-time { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface-2); animation: rise-in var(--duration-base) var(--ease-out) both; }
+.last-time > div { min-width: 0; }
+.last-time small { display: block; color: var(--color-text-3); font-size: var(--text-caption); font-weight: 600; letter-spacing: .06em; }
+.last-time strong { display: block; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.last-time p { display: flex; gap: 8px; margin-top: 6px; color: var(--color-text-2); font-size: var(--text-small); line-height: 1.4; }
+.last-time .btn { flex: none; min-height: 40px; padding: 0 14px; }
 .editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; }
 .add-exercise { border: 1px dashed var(--color-accent-line); background: transparent; color: var(--color-accent); box-shadow: none; }
 .save-panel { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-4); border: 1px solid var(--color-accent-line); border-radius: var(--radius-lg); background: linear-gradient(120deg, rgba(255,157,46,.12), rgba(235,41,61,.06)); }
@@ -299,6 +313,22 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
 .rir-summary > div { min-width: 0; padding: 12px; border-radius: var(--radius-md); background: var(--color-surface-2); }
 .rir-summary small { display: block; color: var(--color-text-3); font-size: var(--text-caption); font-weight: 600; letter-spacing: .06em; }
 .rir-summary strong { display: block; margin-top: 4px; font-size: 24px; font-weight: 800; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.rir-summary strong span { color: var(--color-text-3); font-size: var(--text-small); font-weight: 600; letter-spacing: 0; }
+.strength-chart { display: block; width: 100%; height: auto; margin-top: var(--space-4); overflow: visible; animation: fade-in var(--duration-slow) ease both; }
+.strength-chart polyline { fill: none; stroke: var(--color-accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.strength-chart circle { fill: var(--color-surface-1); stroke: var(--color-accent); stroke-width: 2; }
+.strength-chart circle.latest { fill: var(--color-accent); stroke: var(--color-surface-1); }
+.chart-range { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--color-text-3); font-size: var(--text-caption); }
+.chart-note { margin-top: 12px; color: var(--color-text-3); font-size: var(--text-small); line-height: 1.45; }
+.volume-rows { display: grid; gap: 12px; margin-top: var(--space-4); }
+.volume-row { display: grid; grid-template-columns: minmax(84px, 1fr) minmax(80px, 1.6fr) 24px 52px; align-items: center; gap: 10px; color: var(--color-text-2); font-size: var(--text-small); }
+.volume-row i { position: relative; height: 8px; border-radius: var(--radius-full); background: var(--color-surface-3); }
+.volume-row i b { display: block; height: 100%; border-radius: inherit; background: var(--gradient-heat); transition: width var(--duration-slow) var(--ease-out); }
+.volume-row i u { position: absolute; top: -3px; width: 2px; height: 14px; border-radius: 1px; background: var(--color-text-2); transform: translateX(-1px); transition: left var(--duration-slow) var(--ease-out); }
+.volume-row strong { color: var(--color-text); font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.volume-row small { color: var(--color-text-3); font-size: var(--text-caption); font-variant-numeric: tabular-nums; text-align: right; }
+.insights { display: grid; gap: 10px; margin: var(--space-4) 0 0; padding: var(--space-4) 0 0; border-top: 1px solid var(--color-line); list-style: none; }
+.insights li { display: flex; gap: 10px; color: var(--color-text-2); font-size: var(--text-small); line-height: 1.45; }
 .rir-zone { position: relative; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; margin: 20px 0 30px; color: var(--color-text-3); font-size: var(--text-caption); font-weight: 600; }
 .rir-zone i { position: relative; height: 6px; overflow: hidden; border-radius: var(--radius-full); background: var(--color-surface-3); }
 .rir-zone i b { position: absolute; left: 20%; width: 40%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--color-accent-strong), var(--color-accent)); }

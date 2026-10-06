@@ -39,6 +39,8 @@ const state = {
   tab: "dashboard",
   progressRoutine: null,
   progressSessionId: null,
+  progressExercise: null,
+  suggestOpen: false,
   calendarMonth: today().slice(0, 7),
   calendarSelectedDate: today(),
   calendarDirection: "none",
@@ -103,6 +105,100 @@ function formatDate(value) {
 
 function formatNumber(value) {
   return new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 }).format(Number(value || 0));
+}
+
+// Exercise catalog (public/exercises.json). A set is tied to a catalog entry by
+// its slug; a name the catalog does not know keeps working as free text.
+const catalog = { items: [], bySlug: new Map(), slugByKey: new Map() };
+
+async function loadCatalog() {
+  try {
+    const response = await fetch("/exercises.json");
+    if (!response.ok) return;
+    catalog.items = await response.json();
+    for (const item of catalog.items) {
+      catalog.bySlug.set(item.slug, item);
+      item.keys = [item.name, ...item.aliases].map(exerciseKey);
+      for (const key of item.keys) if (!catalog.slugByKey.has(key)) catalog.slugByKey.set(key, item.slug);
+    }
+  } catch {
+    // Without the catalog every exercise is free text, as before.
+  }
+}
+
+// Keep in sync with exerciseKey() in src/worker.js.
+function exerciseKey(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter((word) => word && !["de", "del", "con", "en", "la", "el", "los", "las", "a", "al", "para", "por", "y"].includes(word))
+    .map((word) => (word.length <= 3 ? word : /[nlrd]es$/.test(word) ? word.slice(0, -2) : word.endsWith("s") ? word.slice(0, -1) : word))
+    .join(" ");
+}
+
+// Identity of an exercise across sessions: its catalog slug, or its normalized name.
+function exerciseIdentity(slug, name) {
+  const known = slug && catalog.bySlug.has(slug) ? slug : catalog.slugByKey.get(exerciseKey(name));
+  return known || `name:${exerciseKey(name)}`;
+}
+
+function exerciseSuggestions(text) {
+  const words = exerciseKey(text).split(" ").filter(Boolean);
+  if (!words.length || text.trim().length < 2) return [];
+  const matches = [];
+  for (const item of catalog.items) {
+    const hit = item.keys.findIndex((key) => words.every((word) => key.split(" ").some((part) => part.startsWith(word))));
+    if (hit !== -1) matches.push({ item, rank: hit === 0 ? 0 : 1 });
+  }
+  return matches.sort((a, b) => a.rank - b.rank).slice(0, 5).map((match) => match.item);
+}
+
+function estimate1rm(weight, reps) {
+  return reps <= 1 ? weight : weight * (1 + Math.min(reps, 12) / 30);
+}
+
+// Per-exercise history, oldest session first, built once per workouts list.
+const historyCache = { source: null, value: null };
+function exerciseHistory() {
+  if (historyCache.source === state.workouts) return historyCache.value;
+  const history = new Map();
+  for (const workout of [...state.workouts].reverse()) {
+    const sessions = new Map();
+    for (const set of workout.sets || []) {
+      const key = exerciseIdentity(set.exerciseSlug, set.exercise);
+      if (!sessions.has(key)) sessions.set(key, { id: workout.id, date: workout.workoutDate, name: set.exercise, group: set.muscleGroup, sets: [] });
+      sessions.get(key).sets.push({ weight: Number(set.weight), reps: Number(set.reps), rir: Number(set.rir) });
+    }
+    for (const [key, session] of sessions) {
+      const entry = catalog.bySlug.get(key);
+      if (!history.has(key)) history.set(key, { key, sessions: [] });
+      // A free-text exercise shows the name it was last typed with.
+      Object.assign(history.get(key), { name: entry?.name || session.name, group: entry?.group || session.group });
+      session.topWeight = Math.max(...session.sets.map((set) => set.weight));
+      session.topReps = Math.max(...session.sets.map((set) => set.reps));
+      session.best1rm = Math.max(...session.sets.map((set) => estimate1rm(set.weight, set.reps)));
+      history.get(key).sessions.push(session);
+    }
+  }
+  historyCache.source = state.workouts;
+  historyCache.value = history;
+  return history;
+}
+
+// Coach: what to aim for today on one exercise, from how its last session went.
+// Double progression steered by RIR: easy sets move up, sets taken to the limit
+// repeat, and a day with low readiness never progresses.
+function coachPlan(lastSets, hold = false) {
+  const sets = lastSets.map((set) => ({ weight: Number(set.weight), reps: Number(set.reps), rir: Number(set.rir) }));
+  const averageRir = sets.reduce((sum, set) => sum + set.rir, 0) / sets.length;
+  const loaded = sets.some((set) => set.weight > 0);
+  const heavier = (weight) => (weight > 0 ? Math.round((weight + (weight >= 20 ? 2.5 : 1)) * 100) / 100 : 0);
+  if (hold) return { move: "hold", reason: "Hoy mantenemos la carga: llegas con poca energía, recuperación o una molestia.", sets };
+  if (averageRir <= 1) return { move: "hold", reason: "La última vez quedaste al límite. Repite peso y repeticiones buscando RIR 1–2.", sets };
+  if (loaded && averageRir >= 4) return { move: "load", reason: "Te sobraron 4 o más repeticiones. Sube el peso.", sets: sets.map((set) => ({ ...set, weight: heavier(set.weight) })) };
+  if (loaded && sets.every((set) => set.reps >= 12)) return { move: "load", reason: "Ya llegas a 12 repeticiones en todas las series. Sube el peso y vuelve a 8.", sets: sets.map((set) => ({ ...set, weight: heavier(set.weight), reps: 8 })) };
+  return { move: "reps", reason: "Quedaste en zona. Suma una repetición por serie.", sets: sets.map((set) => ({ ...set, reps: set.reps + 1 })) };
 }
 
 function parseWeight(value) {
@@ -294,6 +390,7 @@ async function boot() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/service-worker.js").catch(() => {});
   }
+  const catalogReady = loadCatalog();
   try {
     const { user } = await api("/api/auth/me");
     state.user = user;
@@ -302,6 +399,7 @@ async function boot() {
   } catch {
     state.user = null;
   } finally {
+    await catalogReady;
     const remainingSplashTime = Math.max(0, 680 - (performance.now() - splashStartedAt));
     if (remainingSplashTime) await new Promise((resolve) => setTimeout(resolve, remainingSplashTime));
     state.loading = false;
@@ -493,6 +591,7 @@ function renderDashboard() {
       ${renderCalendar()}
       <aside class="card accent coach-card">
         <span class="metric-icon">${icon("sparkles")}</span><p class="section-label">SETTA COACH</p><h2>${escapeHtml(recommendation.title)}</h2><p class="muted">${escapeHtml(recommendation.text)}</p>
+        ${renderInsights()}
         ${state.workouts.length ? `<button class="btn ghost link" data-action="tab" data-tab="progress">Abrir Coach${icon("arrow-right")}</button>` : ""}
       </aside>
     </div>
@@ -655,6 +754,11 @@ function renderExerciseEditor() {
   const done = train.exercises.filter(exerciseComplete).length;
   const direction = index >= navigation.exercise ? "forward" : "back";
   navigation.exercise = index;
+  const tutorial = state.modal === "tutorial";
+  const suggestions = state.suggestOpen && !tutorial ? exerciseSuggestions(exercise.exercise) : [];
+  const lastTime = exercise.exercise.trim() && !exercise.coach && !tutorial
+    ? exerciseHistory().get(exerciseIdentity(exercise.slug, exercise.exercise))?.sessions.filter((session) => !train.editingIds.includes(session.id)).at(-1)
+    : null;
   return `
     <div class="page-head"><div><p class="section-label">${train.routine ? "PLAN PREPARADO" : "PASO 2 DE 2"}</p><h1 class="page-title">${escapeHtml(train.name)}</h1><p class="muted">Completa un ejercicio para avanzar al siguiente.</p></div></div>
     ${train.readiness ? `<div class="notice"><strong>Rutina reutilizada con SETTA Coach.</strong> Energía ${train.readiness.energyLevel}/5 · Recuperación ${train.readiness.recoveryLevel}/5.</div>` : ""}
@@ -663,7 +767,9 @@ function renderExerciseEditor() {
       <div class="progress-line"><span data-style="width:${((index + 1) / train.exercises.length) * 100}%"></span></div>
       <div class="exercise-body" data-key="exercise:${index}" data-dir="${direction}">
         ${state.profile?.rirFamiliarity === "new" && index === 0 ? '<div class="notice"><strong>RIR rápido:</strong> indica cuántas repeticiones más podías hacer con buena técnica. Si te quedaban 2, registra RIR 2.</div>' : ""}
-        <div class="grid two"><label class="field">Ejercicio<input data-exercise="exercise" value="${escapeHtml(exercise.exercise)}" placeholder="Ej. Press banca" /></label><label class="field">Grupo<select data-exercise="muscleGroup">${muscleOptions(exercise.muscleGroup)}</select></label></div>
+        <div class="grid two"><div class="exercise-name"><label class="field">Ejercicio<input data-exercise="exercise" value="${escapeHtml(exercise.exercise)}" placeholder="Ej. Press banca" autocomplete="off" /></label>${suggestions.length ? `<div class="exercise-suggestions" data-key="suggestions">${suggestions.map((item) => `<button type="button" data-action="pick-exercise" data-slug="${item.slug}"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.group)} · ${escapeHtml(item.equipment)}</small></button>`).join("")}</div>` : ""}</div><label class="field">Grupo<select data-exercise="muscleGroup">${muscleOptions(exercise.muscleGroup)}</select></label></div>
+        ${exercise.coach && !tutorial ? `<div class="notice coach-note" data-key="coach-note">${icon("sparkles")}<span><strong>Coach:</strong> ${escapeHtml(exercise.coach)}</span></div>` : ""}
+        ${lastTime ? lastTimeBlock(lastTime) : ""}
         <div class="set-list">${exercise.sets.map((set, setIndex) => setRow(set, setIndex)).join("")}</div>
         <button class="btn ghost full" data-action="add-set">${icon("plus")}Añadir serie</button>
       </div>
@@ -675,6 +781,14 @@ function renderExerciseEditor() {
     ${finished && !complete ? `<div class="notice warning centered" data-key="save-pending">Aún falta completar ${train.exercises.length - done} ${train.exercises.length - done === 1 ? "ejercicio" : "ejercicios"}.</div>` : ""}
     <button class="btn ghost full" data-action="cancel-train">Cancelar sesión</button>
   `;
+}
+
+function lastTimeBlock(session) {
+  const plan = coachPlan(session.sets, Boolean(state.profile?.hasLimitations));
+  return `<div class="last-time" data-key="last-time">
+    <div><small>ÚLTIMA VEZ · ${formatDate(session.date)}</small><strong>${session.sets.map((set) => `${formatNumber(set.weight)} kg × ${set.reps}`).join(" · ")}</strong><p>${icon("sparkles")}<span>${escapeHtml(plan.reason)}</span></p></div>
+    <button type="button" class="btn secondary" data-action="apply-coach">Aplicar</button>
+  </div>`;
 }
 
 function setRow(set, index) {
@@ -695,7 +809,9 @@ function renderProgress() {
   const timeline = selected?.sessions.slice(Math.max(0, currentIndex - 5), currentIndex + 1).reverse() || [];
   const routines = deriveRoutines();
   return `
-    <div class="page-head"><div><p class="section-label">ANÁLISIS</p><h1 class="page-title">Tu progreso</h1><p class="muted">Observa cómo cambia tu esfuerzo sin mezclar rutinas distintas.</p></div></div>
+    <div class="page-head"><div><p class="section-label">ANÁLISIS</p><h1 class="page-title">Tu progreso</h1><p class="muted">Tu fuerza por ejercicio, tu volumen semanal y tu esfuerzo por rutina.</p></div></div>
+    ${renderStrengthCard()}
+    ${renderVolumeCard()}
     <div class="grid dashboard">
       <section class="card rir-progress-card">
         <p class="section-label">PROGRESO DE RIR</p><h2>Esfuerzo por rutina</h2>
@@ -713,9 +829,75 @@ function renderProgress() {
           <div class="rir-exercise-block"><div><p class="section-label">${state.progressSessionId && sessionIndex >= 0 ? "SESIÓN ELEGIDA" : "ÚLTIMA SESIÓN"}</p><h3>RIR por ejercicio</h3></div><div class="rir-exercises">${currentSession.exercises.map(rirExerciseRow).join("")}</div></div>
         ` : emptyState("Registra una sesión para comenzar a comparar tu RIR por rutina.")}
       </section>
-      <aside class="card accent"><p class="section-label">SETTA COACH</p><h2>${escapeHtml(coachSummary().title)}</h2><p class="muted">${escapeHtml(coachSummary().text)}</p>${routines[0] ? `<button class="btn full" data-action="repeat-routine" data-routine="${escapeHtml(routines[0].key)}">Preparar ${escapeHtml(routines[0].name)}</button>` : ""}</aside>
+      <aside class="card accent coach-card"><p class="section-label">SETTA COACH</p><h2>${escapeHtml(coachSummary().title)}</h2><p class="muted">${escapeHtml(coachSummary().text)}</p>${renderInsights()}${routines[0] ? `<button class="btn full" data-action="repeat-routine" data-routine="${escapeHtml(routines[0].key)}">Preparar ${escapeHtml(routines[0].name)}</button>` : ""}</aside>
     </div>
   `;
+}
+
+// Strength on one exercise over its sessions: estimated 1RM, or reps when it
+// is done without added weight.
+function renderStrengthCard() {
+  // Most trained first; between equals, the heavier lift, which is usually the main one.
+  const exercises = [...exerciseHistory().values()]
+    .sort((a, b) => b.sessions.length - a.sessions.length || b.sessions.at(-1).best1rm - a.sessions.at(-1).best1rm)
+    .slice(0, 12);
+  if (!exercises.length) return "";
+  if (!exercises.some((exercise) => exercise.key === state.progressExercise)) state.progressExercise = exercises[0].key;
+  const selected = exercises.find((exercise) => exercise.key === state.progressExercise);
+  const weighted = selected.sessions.some((session) => session.topWeight > 0);
+  const value = (session) => (weighted ? session.best1rm : session.topReps);
+  const unit = weighted ? " kg" : " reps";
+  const sessions = selected.sessions.slice(-10);
+  const values = sessions.map(value);
+  const best = Math.max(...selected.sessions.map(value));
+  const first = value(selected.sessions[0]);
+  const change = selected.sessions.length > 1 && first > 0 ? Math.round(((values.at(-1) - first) / first) * 100) : null;
+  const low = Math.min(...values);
+  const span = Math.max(...values) - low;
+  const points = values.map((item, index) => [
+    values.length === 1 ? 150 : 12 + (index * 276) / (values.length - 1),
+    span ? 84 - ((item - low) / span) * 68 : 50,
+  ]);
+  return `<section class="card strength-card">
+    <p class="section-label">FUERZA</p><h2>Progreso por ejercicio</h2>
+    <div class="routine-switcher" role="tablist" aria-label="Seleccionar ejercicio">${exercises.map((exercise) => `<button role="tab" aria-selected="${exercise.key === selected.key}" class="${exercise.key === selected.key ? "active" : ""}" data-action="select-exercise" data-exercise-key="${escapeHtml(exercise.key)}">${escapeHtml(exercise.name)}</button>`).join("")}</div>
+    <div class="rir-summary">
+      <div><small>${weighted ? "1RM ESTIMADO" : "MEJOR SERIE"}</small><strong>${formatNumber(Math.round(values.at(-1) * 10) / 10)}<span>${unit}</span></strong></div>
+      <div><small>RÉCORD</small><strong>${formatNumber(Math.round(best * 10) / 10)}<span>${unit}</span></strong></div>
+      <div><small>DESDE EL INICIO</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
+    </div>
+    <svg class="strength-chart" viewBox="0 0 300 96" role="img" aria-label="Evolución de ${escapeHtml(selected.name)} en las últimas ${sessions.length} sesiones">
+      ${points.length > 1 ? `<polyline points="${points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>` : ""}
+      ${points.map(([x, y], index) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${index === points.length - 1 ? 5 : 3}" class="${index === points.length - 1 ? "latest" : ""}"/>`).join("")}
+    </svg>
+    <div class="chart-range"><span>${formatDate(sessions[0].date)}</span><span>${sessions.length > 1 ? formatDate(sessions.at(-1).date) : "Repite el ejercicio para ver la tendencia"}</span></div>
+    ${weighted ? `<p class="chart-note">El 1RM estimado es el peso máximo que podrías mover una vez, calculado con tu mejor serie de cada sesión.</p>` : ""}
+  </section>`;
+}
+
+// Sets per muscle group, this week against the previous one.
+function renderVolumeCard() {
+  const week = currentWeek();
+  const start = week[0].date;
+  const previousStart = new Date(new Date(`${start}T12:00:00Z`).getTime() - 7 * 86_400_000).toISOString().slice(0, 10);
+  const totals = new Map();
+  for (const workout of state.workouts) {
+    const slot = workout.workoutDate >= start && workout.workoutDate <= week[6].date ? 0 : workout.workoutDate >= previousStart && workout.workoutDate < start ? 1 : -1;
+    if (slot === -1) continue;
+    for (const set of workout.sets || []) {
+      const group = catalog.bySlug.get(set.exerciseSlug)?.group || set.muscleGroup;
+      if (!totals.has(group)) totals.set(group, [0, 0]);
+      totals.get(group)[slot] += 1;
+    }
+  }
+  if (!totals.size) return "";
+  const rows = [...totals].sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1]);
+  const max = Math.max(...rows.flatMap(([, counts]) => counts));
+  return `<section class="card volume-card">
+    <p class="section-label">VOLUMEN SEMANAL</p><h2>Series por grupo muscular</h2>
+    <div class="volume-rows">${rows.map(([group, [current, previous]]) => `<div class="volume-row"><span class="truncate">${escapeHtml(group)}</span><i><b data-style="width:${(current / max) * 100}%"></b><u data-style="left:${(previous / max) * 100}%"></u></i><strong>${current}</strong><small>ant. ${previous}</small></div>`).join("")}</div>
+    <p class="chart-note">La barra es esta semana; la marca, la semana anterior.</p>
+  </section>`;
 }
 
 function renderHistory() {
@@ -996,6 +1178,48 @@ function coachSummary() {
   return { title: `${routine.name} está lista para repetir`, text: "SETTA copiará ejercicios y series; tú decides si aplicas cada progresión." };
 }
 
+function daysSince(date) {
+  return Math.round((new Date(`${today()}T12:00:00Z`) - new Date(`${date}T12:00:00Z`)) / 86_400_000);
+}
+
+// Coach: the few things worth acting on this week, most useful first.
+function coachInsights() {
+  if (!state.workouts.length) return [];
+  const insights = [];
+  const week = currentWeek();
+  const trained = new Set(state.workouts.map((workout) => workout.workoutDate).filter((date) => week.some((day) => day.date === date)));
+  const goal = state.profile?.daysPerWeek || 3;
+  const daysLeft = week.filter((day) => day.date >= today()).length;
+  const missing = goal - trained.size;
+  if (missing <= 0) insights.push({ icon: "check", text: `Meta semanal cumplida: ${trained.size} de ${goal} días.` });
+  else if (missing <= daysLeft) insights.push({ icon: "flame", text: `Te ${missing === 1 ? "falta 1 día" : `faltan ${missing} días`} para tu meta y ${daysLeft === 1 ? "queda 1" : `quedan ${daysLeft}`} en la semana.` });
+  else insights.push({ icon: "flame", text: `Esta semana ya no alcanzas los ${goal} días. Asegura ${daysLeft === 1 ? "el que queda" : `los ${daysLeft} que quedan`}.` });
+
+  const records = [];
+  const stalled = [];
+  const lastTrained = new Map();
+  for (const exercise of exerciseHistory().values()) {
+    const sessions = exercise.sessions;
+    const latest = sessions.at(-1);
+    lastTrained.set(exercise.group, Math.min(lastTrained.get(exercise.group) ?? Infinity, daysSince(latest.date)));
+    if (sessions.length < 2 || latest.best1rm <= 0) continue;
+    const earlierBest = Math.max(...sessions.slice(0, -1).map((session) => session.best1rm));
+    if (latest.best1rm > earlierBest && week.some((day) => day.date === latest.date)) records.push(exercise.name);
+    const recent = sessions.slice(-3);
+    if (sessions.length >= 4 && daysSince(latest.date) <= 21 && Math.max(...recent.map((session) => session.best1rm)) <= Math.max(...sessions.slice(0, -3).map((session) => session.best1rm))) stalled.push(exercise.name);
+  }
+  if (records.length) insights.push({ icon: "trend", text: records.length === 1 ? `Récord esta semana en ${records[0]}.` : `${records.length} récords esta semana: ${records.slice(0, 2).join(" y ")}${records.length > 2 ? " y más" : ""}.` });
+  if (stalled.length) insights.push({ icon: "target", text: `${stalled[0]} lleva 3 sesiones sin mejorar. Prueba una repetición más con RIR 2 antes de subir el peso.` });
+  const neglected = [...lastTrained].filter(([, days]) => days >= 10 && days <= 35).sort((a, b) => b[1] - a[1])[0];
+  if (neglected) insights.push({ icon: "dumbbell", text: `Hace ${neglected[1]} días que no entrenas ${neglected[0].toLowerCase()}.` });
+  return insights.slice(0, 3);
+}
+
+function renderInsights() {
+  const insights = coachInsights();
+  return insights.length ? `<ul class="insights">${insights.map((insight) => `<li>${icon(insight.icon)}<span>${escapeHtml(insight.text)}</span></li>`).join("")}</ul>` : "";
+}
+
 function exerciseComplete(exercise) {
   return Boolean(exercise.exercise.trim() && exercise.muscleGroup && exercise.sets.length && exercise.sets.every((set) => parseWeight(set.weight) !== null && Number.isInteger(Number(set.reps)) && Number(set.reps) >= 1 && set.reps !== "" && set.rir !== "" && Number.isFinite(Number(set.rir)) && Number(set.rir) >= 0 && Number(set.rir) <= 5));
 }
@@ -1019,12 +1243,15 @@ function applyRoutine() {
   const grouped = new Map();
   for (const set of latest.sets || []) {
     const key = `${set.muscleGroup}|${set.exercise}`;
-    if (!grouped.has(key)) { grouped.set(key, { exercise:set.exercise, muscleGroup:set.muscleGroup, sets:[] }); order.push(key); }
-    const hold = state.profile?.hasLimitations || train.readiness.energyLevel <= 2 || train.readiness.recoveryLevel <= 2 || train.readiness.issueType !== "none";
-    const progress = !hold && Number(set.rir) <= 2;
-    grouped.get(key).sets.push({ weight:String(progress ? Number(set.weight) : set.weight), reps:String(progress ? Number(set.reps)+1 : set.reps), rir:String(set.rir) });
+    if (!grouped.has(key)) { grouped.set(key, { exercise:set.exercise, slug:set.exerciseSlug || null, muscleGroup:set.muscleGroup, sets:[] }); order.push(key); }
+    grouped.get(key).sets.push(set);
   }
-  train.exercises = order.map((key) => grouped.get(key));
+  const hold = Boolean(state.profile?.hasLimitations) || train.readiness.energyLevel <= 2 || train.readiness.recoveryLevel <= 2 || train.readiness.issueType !== "none";
+  train.exercises = order.map((key) => {
+    const exercise = grouped.get(key);
+    const plan = coachPlan(exercise.sets, hold);
+    return { ...exercise, coach: plan.reason, sets: plan.sets.map((set) => ({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) })) };
+  });
   train.exerciseCount = train.exercises.length;
   train.muscleGroup = train.exercises[0]?.muscleGroup || "Pecho";
   train.stage = "exercises";
@@ -1046,7 +1273,7 @@ function editWorkout(id) {
   const byKey = new Map();
   for (const set of workout.sets || []) {
     const key = `${set.muscleGroup}|${set.exercise}`;
-    if (!byKey.has(key)) { const item = { exercise:set.exercise, muscleGroup:set.muscleGroup, sets:[] }; byKey.set(key,item); grouped.push(item); }
+    if (!byKey.has(key)) { const item = { exercise:set.exercise, slug:set.exerciseSlug || null, muscleGroup:set.muscleGroup, sets:[] }; byKey.set(key,item); grouped.push(item); }
     byKey.get(key).sets.push({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) });
   }
   state.train = { ...emptyTrain(), stage:"details", editingIds:[workout.id], name:workout.name, workoutDate:workout.workoutDate, durationMinutes:String(workout.durationMinutes), notes:workout.notes || "", exercises:grouped, exerciseCount:grouped.length, muscleGroup:grouped[0]?.muscleGroup || "Pecho", readiness:workout.readiness || null, saveToken:workout.saveToken || makeToken() };
@@ -1057,8 +1284,9 @@ function editWorkout(id) {
 async function saveWorkout() {
   const train = state.train;
   if (!train.exercises.length || !train.exercises.every(exerciseComplete)) return toast("Completa todos los ejercicios y revisa los pesos decimales.", "error");
-  const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), muscleGroup:exercise.muscleGroup, weight:parseWeight(set.weight), reps:Number(set.reps), rir:Number(set.rir) })));
+  const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), exerciseSlug:exercise.slug || null, muscleGroup:exercise.muscleGroup, weight:parseWeight(set.weight), reps:Number(set.reps), rir:Number(set.rir) })));
   const payload = { saveToken:train.saveToken, name:train.name.trim(), workoutDate:train.workoutDate, durationMinutes:Number(train.durationMinutes), notes:train.notes.trim(), readiness:train.readiness, sets };
+  const previousBest = new Map([...exerciseHistory()].map(([key, exercise]) => [key, Math.max(...exercise.sessions.filter((session) => !train.editingIds.includes(session.id)).map((session) => session.best1rm), 0)]));
   try {
     const data = await api("/api/workouts", { method:train.editingIds.length ? "PUT" : "POST", body:JSON.stringify(train.editingIds.length ? { ...payload, ids:train.editingIds } : payload) });
     localStorage.removeItem(draftKey());
@@ -1068,7 +1296,13 @@ async function saveWorkout() {
     state.calendarMonth = result.workoutDate.slice(0, 7);
     state.calendarSelectedDate = result.workoutDate;
     state.tab = train.editingIds.length ? "history" : "dashboard";
-    toast(`${result.name} confirmado: ${result.sets.length} series guardadas.`);
+    // A record needs earlier history to beat; a first session sets the baseline.
+    const records = [...exerciseHistory().values()].filter((exercise) => {
+      const saved = exercise.sessions.find((session) => session.id === result.id);
+      return saved && previousBest.get(exercise.key) > 0 && saved.best1rm > previousBest.get(exercise.key);
+    });
+    const recordNote = records.length === 1 ? ` Nuevo récord en ${records[0].name}.` : records.length ? ` ${records.length} récords nuevos.` : "";
+    toast(`${result.name} confirmado: ${result.sets.length} series guardadas.${recordNote}`);
     render();
   } catch (error) {
     toast(error.message, "error");
@@ -1137,6 +1371,15 @@ function installEvents() {
       else if (data.train === "muscleGroup") { state.train.muscleGroup = element.value; state.train.exercises.forEach((exercise) => { if (!exercise.exercise) exercise.muscleGroup = element.value; }); }
       else state.train[data.train] = element.value;
       saveDraft();
+    } else if (data.exercise === "exercise") {
+      // A name the catalog knows links the exercise and sets its muscle group.
+      const exercise = state.train.exercises[state.train.activeExercise];
+      const slug = catalog.slugByKey.get(exerciseKey(element.value)) || null;
+      Object.assign(exercise, { exercise: element.value, slug, coach: undefined });
+      if (slug) exercise.muscleGroup = catalog.bySlug.get(slug).group;
+      state.suggestOpen = true;
+      saveDraft();
+      render();
     } else if (data.exercise || data.set) {
       const before = trainProgress();
       const exercise = state.train.exercises[state.train.activeExercise];
@@ -1154,6 +1397,12 @@ function installEvents() {
     if (event.target.id === "auth-form") handleAuth(event);
     if (event.target.id === "profile-form") saveProfile(event);
   });
+  // Exercise suggestions close when the focus moves to any other field.
+  app.addEventListener("focusin", (event) => {
+    if (!state.suggestOpen || event.target.dataset.exercise === "exercise" || event.target.closest(".exercise-suggestions")) return;
+    state.suggestOpen = false;
+    render();
+  });
 }
 
 function trainProgress() {
@@ -1169,6 +1418,25 @@ function revealExercise() {
 
 function handleAction(element) {
   const { action } = element.dataset;
+  state.suggestOpen = false;
+  if (action === "pick-exercise") {
+    const item = catalog.bySlug.get(element.dataset.slug);
+    Object.assign(state.train.exercises[state.train.activeExercise], { exercise: item.name, slug: item.slug, muscleGroup: item.group, coach: undefined });
+    saveDraft();
+    render();
+    document.querySelector("[data-set=weight]")?.focus();
+  }
+  if (action === "apply-coach") {
+    const exercise = state.train.exercises[state.train.activeExercise];
+    const session = exerciseHistory().get(exerciseIdentity(exercise.slug, exercise.exercise))?.sessions.filter((item) => !state.train.editingIds.includes(item.id)).at(-1);
+    if (session) {
+      const plan = coachPlan(session.sets, Boolean(state.profile?.hasLimitations));
+      Object.assign(exercise, { coach: plan.reason, sets: plan.sets.map((set) => ({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) })) });
+      saveDraft();
+      render();
+    }
+  }
+  if (action === "select-exercise") { state.progressExercise = element.dataset.exerciseKey; render(); }
   if (action === "open-calendar") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
   if (action === "calendar-prev") moveCalendarMonth(-1);
   if (action === "calendar-next") moveCalendarMonth(1);

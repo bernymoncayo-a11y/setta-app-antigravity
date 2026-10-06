@@ -1,5 +1,6 @@
 import { scrypt as nodeScrypt } from "node:crypto";
 import { promisify } from "node:util";
+import exerciseCatalog from "../public/exercises.json";
 
 const SESSION_COOKIE = "setta_session";
 const SESSION_DAYS = 30;
@@ -665,9 +666,9 @@ async function createWorkout(request, env, userId) {
   ), ...workout.sets.map((set, index) => (
     env.SETTA_DB.prepare(
       `INSERT INTO workout_sets
-       (workout_id, exercise, muscle_group, set_order, weight, reps, rir)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(workoutId, set.exercise, set.muscleGroup, index, set.weight, set.reps, set.rir)
+       (workout_id, exercise, exercise_slug, muscle_group, set_order, weight, reps, rir)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(workoutId, set.exercise, set.exerciseSlug, set.muscleGroup, index, set.weight, set.reps, set.rir)
   ))];
 
   try {
@@ -722,9 +723,9 @@ async function updateWorkout(request, env, userId) {
     env.SETTA_DB.prepare("DELETE FROM workout_sets WHERE workout_id = ?").bind(owned.id),
     ...workout.sets.map((set, index) => env.SETTA_DB.prepare(
       `INSERT INTO workout_sets
-       (workout_id, exercise, muscle_group, set_order, weight, reps, rir)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(owned.id, set.exercise, set.muscleGroup, index, set.weight, set.reps, set.rir)),
+       (workout_id, exercise, exercise_slug, muscle_group, set_order, weight, reps, rir)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(owned.id, set.exercise, set.exerciseSlug, set.muscleGroup, index, set.weight, set.reps, set.rir)),
   ];
 
   for (const id of ids.filter((id) => id !== owned.id)) {
@@ -795,6 +796,7 @@ function validateWorkout(body) {
     readiness: body.readiness || body.preparedReadiness || null,
     sets: Array.isArray(body.sets) ? body.sets.map((set) => ({
       exercise: String(set.exercise || "").trim(),
+      exerciseSlug: resolveExerciseSlug(set.exerciseSlug, set.exercise),
       muscleGroup: String(set.muscleGroup || "").trim(),
       weight: set.weight == null || set.weight === "" ? NaN : Number(set.weight),
       reps: set.reps == null || set.reps === "" ? NaN : Number(set.reps),
@@ -857,10 +859,40 @@ function serializeWorkout(row, sets) {
   };
 }
 
+// The catalog lives in public/exercises.json, so adding an exercise or an alias
+// is a code change and needs no migration. Sets saved before the catalog have
+// no slug stored and are matched by name when they are read.
+const exerciseSlugs = new Set();
+const exerciseSlugByKey = new Map();
+for (const item of exerciseCatalog) {
+  exerciseSlugs.add(item.slug);
+  for (const label of [item.name, ...item.aliases]) {
+    const key = exerciseKey(label);
+    if (key && !exerciseSlugByKey.has(key)) exerciseSlugByKey.set(key, item.slug);
+  }
+}
+
+// Keep in sync with exerciseKey() in public/app.js.
+function exerciseKey(value) {
+  return String(value || "")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter((word) => word && !["de", "del", "con", "en", "la", "el", "los", "las", "a", "al", "para", "por", "y"].includes(word))
+    .map((word) => (word.length <= 3 ? word : /[nlrd]es$/.test(word) ? word.slice(0, -2) : word.endsWith("s") ? word.slice(0, -1) : word))
+    .join(" ");
+}
+
+function resolveExerciseSlug(slug, name) {
+  if (typeof slug === "string" && exerciseSlugs.has(slug)) return slug;
+  return exerciseSlugByKey.get(exerciseKey(name)) || null;
+}
+
 function serializeSet(row) {
   return {
     id: row.id,
     exercise: row.exercise,
+    exerciseSlug: row.exercise_slug || resolveExerciseSlug(null, row.exercise),
     muscleGroup: row.muscle_group,
     weight: row.weight,
     reps: row.reps,
