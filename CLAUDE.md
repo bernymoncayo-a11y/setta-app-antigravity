@@ -40,20 +40,24 @@ node scripts/checks/tutorial.mjs         # los 12 pasos del tutorial
 node scripts/checks/motion.mjs           # qué se anima en cada interacción
 node scripts/checks/service-worker.mjs   # caché, modo sin red y CSP
 node scripts/checks/session-expiry.mjs   # caducidad de sesiones
+node scripts/checks/gym-isolation.mjs    # aislamiento entre gimnasios y entre socios (solo API)
+node scripts/checks/gym-ui.mjs           # unirse, panel, roles, rutinas asignadas y marca
 ```
 
-Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. Al añadir un flujo, añade o amplía su comprobación. Para probar la API a mano, usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
+Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. `SETTA_SCREENSHOTS=<carpeta>` hace que `gym-ui.mjs` guarde una captura de cada pantalla. Al añadir un flujo, añade o amplía su comprobación. Para probar la API a mano, usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
 
 ## Reglas técnicas
 
-- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0005` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
+- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0007` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
 - API: el JSON va en camelCase y la base en snake_case; la conversión está en `serialize*`. Toda consulta filtra por `user_id`, y para editar o borrar se usa `WHERE id = ? AND user_id = ?`.
+- Gimnasios: la única excepción a filtrar por `user_id`. Toda ruta que lee datos de otra cuenta pasa antes por `gymAccess()` en `src/worker.js`: quien llama debe ser miembro activo del gimnasio con un rol permitido, y cada cuenta afectada, miembro activo del mismo gimnasio. Lo de un gimnasio se edita con `WHERE id = ? AND gym_id = ?`. El dueño y los entrenadores solo reciben agregados (última sesión, días de la semana, meta, récords), nunca sesiones, series, notas ni molestias; un socio nunca ve a otro socio. `RISK_DAYS` está en `src/worker.js` y en `public/app.js` y deben coincidir. Si añades una ruta de gimnasio, amplía `scripts/checks/gym-isolation.mjs`.
 - Idempotencia: `POST /api/workouts` usa `saveToken`, con `UNIQUE(user_id, save_token)`. La transferencia desde Sites usa `sites-transfer-<sourceId>`.
 - Ejercicios: el catálogo es `public/exercises.json` (nombre, grupo muscular, equipamiento y alias); añadir un ejercicio o un alias es un cambio de código, sin migración. Cada serie guarda `exercise_slug`; un nombre que el catálogo no conoce sigue funcionando como texto libre. `exerciseKey()` está duplicada en `src/worker.js` y `public/app.js` y las dos copias deben ser idénticas.
-- Coach: las reglas de progresión están en `coachPlan()` y los avisos semanales en `coachInsights()`, ambos en `public/app.js`. Cualquier cambio debe poder explicarse al socio en una frase.
+- Coach: las reglas de progresión están en `coachPlan()` y los avisos semanales en `coachInsights()`, ambos en `public/app.js`. Cualquier cambio debe poder explicarse al socio en una frase. Con una rutina del entrenador, `coachPlan()` recibe su objetivo (series, repeticiones y RIR) y solo mueve el peso.
 - HTML: todo texto del usuario pasa por `escapeHtml()` antes de entrar en las plantillas de `app.js`.
 - Render: `render()` genera HTML y `patch()` actualiza el DOM que ya existe; no reemplaces `app.innerHTML`, porque reinicia animaciones, foco y scroll. `data-key` da identidad a un nodo (si la clave cambia se recrea y repite su animación de entrada), `data-style` aplica estilos dinámicos con `setProperty()` (las plantillas no llevan atributos `style`) y `data-exit` anima la salida. Los eventos se delegan una sola vez en `installEvents()`.
 - Diseño: colores, tipografía, espaciado, radios y movimiento salen de los tokens de `:root` en `styles.css`, reflejados como variables en el archivo de Figma «SETTA · Sistema de diseño». Texto de interfaz de 11 px como mínimo, iconos con `icon()` y animaciones de entrada solo con `transform` y `opacity`.
+- Marca del gimnasio: `brandTokens()` en `app.js` deriva toda la familia de acento del color del gimnasio y la pone en `<html>`. Los tintes de acento se escriben `rgba(var(--accent-rgb), …)` (o `--accent-mid-rgb`, `--accent-strong-rgb`, `--accent-deep-rgb`), nunca con el naranja en literal, para que sigan a la marca.
 - Contraseñas: los hashes nuevos son `scrypt-v1$…` (con `node:crypto`). Se siguen verificando los PBKDF2 heredados; no rompas esa compatibilidad.
 - Migración Sites: `/api/migrations/sites/prepare` solo acepta el origen de la demo y un JWT ES256 firmado. `/claim` requiere sesión. No cambies `SITES_MIGRATION_PUBLIC_JWK` sin coordinarlo con la demo.
 - `wrangler.jsonc`: el `database_id` de marcador se queda así; CI lo reemplaza al desplegar. No le pongas comentarios: `scripts/configure-cloudflare.mjs` lo lee con `JSON.parse`.
@@ -74,4 +78,4 @@ Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. Al 
 - `docs/SECURITY.md`: controles y riesgos abiertos.
 - `docs/SITES_API_CONTRACT.md`: contrato histórico de la demo.
 - `docs/PRODUCT_ROADMAP.md`: análisis de competidores, propuesta para vender SETTA a gimnasios independientes y hoja de ruta por fases. Es un documento vivo: actualízalo al investigar una app o al empezar o terminar un punto de la hoja de ruta.
-- Figma «SETTA · Sistema de diseño» (`https://www.figma.com/design/X1wr5oQxnUZGDofmsQi5OF`): colección de variables `SETTA` y estilos de texto `SETTA/*` que reflejan los tokens de `styles.css`; cada variable lleva su nombre CSS. La página «Fundamentos» muestra los tokens y «Pantallas» las pantallas de la app (por ahora Progreso y Registro de ejercicio). Los estilos usan Inter porque SF Pro no está disponible al escribir desde el conector. Si cambias un token en el código, cámbialo también allí.
+- Figma «SETTA · Sistema de diseño» (`https://www.figma.com/design/X1wr5oQxnUZGDofmsQi5OF`): colección de variables `SETTA` y estilos de texto `SETTA/*` que reflejan los tokens de `styles.css`; cada variable lleva su nombre CSS. La página «Fundamentos» muestra los tokens y «Pantallas» las pantallas de la app (Progreso, Registro de ejercicio, Unirse al gimnasio, Panel del gimnasio y Rutina asignada). Los estilos usan Inter porque SF Pro no está disponible al escribir desde el conector. Si cambias un token en el código, cámbialo también allí.
