@@ -34,6 +34,7 @@ const iconPaths = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6"/>',
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>',
   share: '<path d="M12 15V3.5M7.5 8 12 3.5 16.5 8"/><path d="M5 12v7a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-7"/>',
+  timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5M18.5 6.5 20 5"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20.5V16h-4.5"/>',
 };
 
@@ -85,8 +86,9 @@ const state = {
   profileStep: 0,
   profileEditing: false,
   profileDraft: null,
-  train: emptyTrain(),
+  train: null,
 };
+state.train = emptyTrain();
 
 function emptyTrain() {
   return {
@@ -102,6 +104,8 @@ function emptyTrain() {
     readiness: null,
     routine: null,
     saveToken: makeToken(),
+    // The unit its weights are typed in; drafts from before it was added are kilograms.
+    unit: weightUnit(),
     exercises: Array.from({ length: 4 }, () => blankExercise("Pecho")),
   };
 }
@@ -221,11 +225,15 @@ function exerciseHistory() {
 // Coach: what to aim for today on one exercise, from how its last session went.
 // Double progression steered by RIR: easy sets move up, sets taken to the limit
 // repeat, and a day with low readiness never progresses.
-function coachPlan(lastSets, hold = false, target = null) {
-  const sets = lastSets.map((set) => ({ weight: Number(set.weight), reps: Number(set.reps), rir: Number(set.rir) }));
+// The weights of lastSets come in kilograms and the plan returns them in unit:
+// in kilograms it adds 2,5 kg from 20 kg and 1 kg below; in pounds, 5 lb from
+// 45 lb and 2,5 lb below.
+function coachPlan(lastSets, hold = false, target = null, unit = weightUnit()) {
+  const sets = lastSets.map((set) => ({ weight: fromKg(set.weight, unit), reps: Number(set.reps), rir: Number(set.rir) }));
   const averageRir = sets.reduce((sum, set) => sum + set.rir, 0) / sets.length;
   const loaded = sets.some((set) => set.weight > 0);
-  const heavier = (weight) => (weight > 0 ? Math.round((weight + (weight >= 20 ? 2.5 : 1)) * 100) / 100 : 0);
+  const [threshold, big, small] = unit === "lb" ? [45, 5, 2.5] : [20, 2.5, 1];
+  const heavier = (weight) => (weight > 0 ? Math.round((weight + (weight >= threshold ? big : small)) * 100) / 100 : 0);
   // A routine from the gym's coach fixes sets, reps and RIR; only the weight
   // moves: up when every set reached the reps with at least one more rep in
   // reserve than asked.
@@ -431,6 +439,34 @@ function parseWeight(value) {
   if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(raw)) return null;
   const number = Number(raw);
   return Number.isFinite(number) && number >= 0 && number <= 2000 ? number : null;
+}
+
+// Weights. The database keeps kilograms; a member who prefers pounds types and
+// reads pounds, converted here on input and display.
+const KG_PER_LB = 0.45359237;
+
+function weightUnit() {
+  return state.profile?.weightUnit === "lb" ? "lb" : "kg";
+}
+
+// Kilograms in the given unit, rounded so a weight typed in pounds reads back
+// exactly as it was typed.
+function fromKg(kg, unit = weightUnit()) {
+  return Math.round((unit === "lb" ? Number(kg) / KG_PER_LB : Number(kg)) * 100) / 100;
+}
+
+function toKg(value, unit = weightUnit()) {
+  return unit === "lb" ? Number(value) * KG_PER_LB : Number(value);
+}
+
+function formatWeight(kg, unit = weightUnit(), digits = 2) {
+  const factor = 10 ** digits;
+  return `${formatNumber(Math.round(fromKg(kg, unit) * factor) / factor)} ${unit}`;
+}
+
+// A set as the editor holds it: text in the session's unit.
+function setInput(set, unit) {
+  return { weight: String(fromKg(set.weight, unit)), reps: String(set.reps), rir: String(set.rir) };
 }
 
 function brandMark(extraClass = "") {
@@ -674,6 +710,7 @@ function render() {
   applyBrand();
   document.documentElement.classList.toggle("has-sheet", Boolean(state.user && state.modal && state.modal !== "tutorial"));
   app.classList.toggle("tour-active", Boolean(state.user) && state.modal === "tutorial");
+  document.documentElement.classList.toggle("has-rest", Boolean(state.user && rest.endsAt));
   if (state.loading) {
     patch(app, `<div class="loading-screen startup-splash" data-key="splash" data-exit>${splashBrand()}<span class="splash-loader" aria-label="Cargando"></span></div>`);
     return;
@@ -716,6 +753,7 @@ function render() {
       <section id="view" class="view-shell" data-key="view:${key}" data-view="${state.tab}" data-dir="${navigation.direction}">${renderView()}</section>
     </main>
     <nav class="mobile-nav" data-key="nav" data-style="${navStyle}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
+    ${renderRestTimer()}
     ${renderModal()}
   `);
   const tutorial = state.modal === "tutorial";
@@ -1020,6 +1058,7 @@ function renderExerciseEditor() {
         ${lastTime ? lastTimeBlock(lastTime) : ""}
         <div class="set-list">${exercise.sets.map((set, setIndex) => setRow(set, setIndex)).join("")}</div>
         <button class="btn ghost full" data-action="add-set">${icon("plus")}Añadir serie</button>
+        ${tutorial ? "" : renderRestChoices()}
       </div>
       <div class="editor-actions"><button class="btn ghost" data-action="previous-exercise">${icon("arrow-left")}${index ? "Anterior" : "Datos"}</button>${finished ? "" : `<button class="btn" data-action="next-exercise">Siguiente ejercicio${icon("arrow-right")}</button>`}</div>
     </section>
@@ -1031,16 +1070,101 @@ function renderExerciseEditor() {
   `;
 }
 
+// Rest timer between sets. It counts down to an end time, so it survives
+// renders, a tab change and a locked phone; each second only its own node is
+// updated. It lives in memory and is never saved with the workout.
+const REST_CHOICES = [60, 90, 120, 180];
+const rest = { endsAt: 0, total: 0, timer: 0 };
+
+function restKey() { return `setta-rest:${state.user?.id || "guest"}`; }
+
+function restPreference() {
+  try {
+    const saved = Number(localStorage.getItem(restKey()));
+    return REST_CHOICES.includes(saved) ? saved : 90;
+  } catch { return 90; }
+}
+
+function restLeft() {
+  return Math.max(0, Math.ceil((rest.endsAt - Date.now()) / 1000));
+}
+
+function formatClock(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function startRest(seconds) {
+  if (state.modal === "tutorial") return;
+  try { localStorage.setItem(restKey(), String(seconds)); } catch {}
+  rest.total = seconds;
+  rest.endsAt = Date.now() + seconds * 1000;
+  render();
+  tickRest();
+}
+
+function extendRest(seconds) {
+  if (!rest.endsAt) return;
+  rest.endsAt += seconds * 1000;
+  rest.total = Math.max(rest.total, restLeft());
+  tickRest();
+}
+
+function stopRest() {
+  clearTimeout(rest.timer);
+  rest.endsAt = 0;
+}
+
+function tickRest() {
+  clearTimeout(rest.timer);
+  if (!rest.endsAt) return;
+  const left = restLeft();
+  if (!left) {
+    stopRest();
+    toast("Descanso terminado. Vamos con la siguiente serie.");
+    navigator.vibrate?.([180, 90, 180]);
+    render();
+    return;
+  }
+  const node = document.querySelector(".rest-timer");
+  if (node) {
+    node.querySelector(".rest-clock").textContent = formatClock(left);
+    const bar = node.querySelector(".rest-bar");
+    const css = `--rest-left:${(left / rest.total).toFixed(4)}`;
+    bar.setAttribute("data-style", css);
+    setInlineStyle(bar, css);
+  }
+  rest.timer = setTimeout(tickRest, (rest.endsAt - Date.now()) % 1000 || 1000);
+}
+
+function renderRestChoices() {
+  const preferred = restPreference();
+  return `<div class="rest-choices" data-key="rest-choices"><span>${icon("timer")}Descanso</span><div>${REST_CHOICES.map((seconds) => `<button type="button" class="${seconds === preferred ? "active" : ""}" data-action="rest-start" data-seconds="${seconds}" aria-label="Descansar ${seconds} segundos">${formatClock(seconds)}</button>`).join("")}</div></div>`;
+}
+
+function renderRestTimer() {
+  if (!rest.endsAt || state.modal === "tutorial") return "";
+  const left = restLeft();
+  return `<aside class="rest-timer" data-key="rest-timer" data-exit role="timer" aria-label="Descanso entre series">
+    <span class="metric-icon">${icon("timer")}</span>
+    <div><small>DESCANSO</small><strong class="rest-clock">${formatClock(left)}</strong></div>
+    <button type="button" class="btn ghost" data-action="rest-extend">+15 s</button>
+    <button type="button" class="icon-button" data-action="rest-stop" aria-label="Terminar el descanso">${icon("close")}</button>
+    <i class="rest-bar" data-style="--rest-left:${(left / rest.total).toFixed(4)}" aria-hidden="true"></i>
+  </aside>`;
+}
+
 function lastTimeBlock(session) {
-  const plan = coachPlan(session.sets, Boolean(state.profile?.hasLimitations));
+  const unit = state.train.unit || "kg";
+  const plan = coachPlan(session.sets, Boolean(state.profile?.hasLimitations), null, unit);
   return `<div class="last-time" data-key="last-time">
-    <div><small>ÚLTIMA VEZ · ${formatDate(session.date)}</small><strong>${session.sets.map((set) => `${formatNumber(set.weight)} kg × ${set.reps}`).join(" · ")}</strong><p>${icon("sparkles")}<span>${escapeHtml(plan.reason)}</span></p></div>
+    <div><small>ÚLTIMA VEZ · ${formatDate(session.date)}</small><strong>${session.sets.map((set) => `${formatWeight(set.weight, unit)} × ${set.reps}`).join(" · ")}</strong><p>${icon("sparkles")}<span>${escapeHtml(plan.reason)}</span></p></div>
     <button type="button" class="btn secondary" data-action="apply-coach">Aplicar</button>
   </div>`;
 }
 
 function setRow(set, index) {
-  return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">Kg<input data-set="weight" data-set-index="${index}" type="text" inputmode="decimal" autocomplete="off" placeholder="12,5" aria-label="Peso en kg para serie ${index+1}, admite decimales" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""} aria-label="Quitar serie ${index+1}">${icon("close")}</button></div>`;
+  const unit = state.train.unit || "kg";
+  return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">${unit === "lb" ? "Lb" : "Kg"}<input data-set="weight" data-set-index="${index}" type="text" inputmode="decimal" autocomplete="off" placeholder="${unit === "lb" ? "25" : "12,5"}" aria-label="Peso en ${unit === "lb" ? "libras" : "kg"} para serie ${index+1}, admite decimales" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""} aria-label="Quitar serie ${index+1}">${icon("close")}</button></div>`;
 }
 
 function renderProgress() {
@@ -1093,8 +1217,8 @@ function renderStrengthCard() {
   if (!exercises.some((exercise) => exercise.key === state.progressExercise)) state.progressExercise = exercises[0].key;
   const selected = exercises.find((exercise) => exercise.key === state.progressExercise);
   const weighted = selected.sessions.some((session) => session.topWeight > 0);
-  const value = (session) => (weighted ? session.best1rm : session.topReps);
-  const unit = weighted ? " kg" : " reps";
+  const value = (session) => (weighted ? fromKg(session.best1rm) : session.topReps);
+  const unit = weighted ? ` ${weightUnit()}` : " reps";
   const sessions = selected.sessions.slice(-10);
   const values = sessions.map(value);
   const best = Math.max(...selected.sessions.map(value));
@@ -1546,7 +1670,7 @@ function renderGymRecords(panel) {
   const count = panel?.recordCount || 0;
   return `<section class="card gym-records-card">
     <p class="section-label">RÉCORDS DE LA SEMANA</p><h2>${count ? `${count} ${count === 1 ? "récord nuevo" : "récords nuevos"}` : "Récords nuevos"}</h2>
-    <div class="list record-list">${records.length ? records.map((record, index) => `<article class="list-item record-row" data-key="record:${index}:${record.userId}"><div><strong>${escapeHtml(record.displayName)}</strong><small>${escapeHtml(record.exercise)}</small></div><div class="record-value"><strong>${formatNumber(record.best)} kg</strong><small>+${formatNumber(Math.round(((record.best - record.previous) / record.previous) * 1000) / 10)} %</small></div></article>`).join("") : panel ? emptyState("Aún no hay récords esta semana.") : '<p class="muted list-status">Cargando…</p>'}</div>
+    <div class="list record-list">${records.length ? records.map((record, index) => `<article class="list-item record-row" data-key="record:${index}:${record.userId}"><div><strong>${escapeHtml(record.displayName)}</strong><small>${escapeHtml(record.exercise)}</small></div><div class="record-value"><strong>${formatWeight(record.best, weightUnit(), 1)}</strong><small>+${formatNumber(Math.round(((record.best - record.previous) / record.previous) * 1000) / 10)} %</small></div></article>`).join("") : panel ? emptyState("Aún no hay récords esta semana.") : '<p class="muted list-status">Cargando…</p>'}</div>
     <p class="chart-note">${count > records.length ? "Se muestran los 10 que más mejoraron. " : ""}1RM estimado con la mejor serie de la semana frente a la mejor del año anterior.</p>
   </section>`;
 }
@@ -1902,14 +2026,14 @@ function renderProfileModal() {
   if (state.profile && !state.profileEditing) {
     const profile = state.profile;
     const goal = { strength:"Ganar fuerza", hypertrophy:"Ganar músculo", recomposition:"Recomposición", general:"Salud y constancia" }[profile.primaryGoal];
-    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatNumber(profile.weightKg)} kg · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div>${renderProfileGyms()}</div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
+    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatWeight(profile.weightKg, weightUnit(), 1)} · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana · pesos en ${weightUnit() === "lb" ? "libras" : "kilos"}</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div>${renderProfileGyms()}</div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
   }
   const step = state.profileStep;
   const titles = ["Datos físicos", "Experiencia y RIR", "Tu plan", "Recuperación"];
   const field = (label, key, type, attrs = "") => `<label class="field">${label}<input data-profile="${key}" type="${type}" ${attrs} value="${escapeHtml(p[key])}" /></label>`;
   const select = (label, key, options) => `<label class="field">${label}<select data-profile="${key}">${options.map(([value, text]) => `<option value="${value}" ${p[key] === value ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
   const content = [
-    `<p class="muted">Los datos con los que empezamos a leer tu progreso.</p><div class="grid two">${field("Edad", "age", "number", 'min="13" max="90" inputmode="numeric"')}${field("Peso (kg)", "weightKg", "text", 'inputmode="decimal" placeholder="72,5"')}${field("Altura (cm)", "heightCm", "number", 'min="100" max="250" inputmode="numeric"')}</div>`,
+    `<p class="muted">Los datos con los que empezamos a leer tu progreso.</p><div class="field"><span>Unidad de peso</span><div class="segmented unit-switch">${[["kg", "Kilos"], ["lb", "Libras"]].map(([value, text]) => `<button type="button" class="${p.weightUnit === value ? "active" : ""}" data-action="profile-unit" data-unit="${value}" aria-pressed="${p.weightUnit === value}">${text}</button>`).join("")}</div><small>Para tu peso, tus series y tus récords. Puedes cambiarla cuando quieras.</small></div><div class="grid two">${field("Edad", "age", "number", 'min="13" max="90" inputmode="numeric"')}${field(`Peso (${p.weightUnit})`, "weight", "text", `inputmode="decimal" placeholder="${p.weightUnit === "lb" ? "160" : "72,5"}"`)}${field("Altura (cm)", "heightCm", "number", 'min="100" max="250" inputmode="numeric"')}</div>`,
     `<p class="muted">Tu experiencia cambia cómo SETTA explica las métricas.</p><div class="profile-choices"><button type="button" class="profile-choice ${!p.hasTrainedBefore ? "active" : ""}" data-action="profile-experience" data-value="new" aria-pressed="${!p.hasTrainedBefore}">Estoy empezando<small>Primera etapa o poca experiencia</small></button><button type="button" class="profile-choice ${p.hasTrainedBefore ? "active" : ""}" data-action="profile-experience" data-value="trained" aria-pressed="${p.hasTrainedBefore}">Ya he entrenado<small>Aunque haya tenido pausas</small></button></div>${p.hasTrainedBefore ? field("Años entrenando (aprox.)", "trainingYears", "text", 'inputmode="decimal" placeholder="2,5"') : ""}${select("Familiaridad con RIR", "rirFamiliarity", [["new","Es nuevo para mí"],["basic","Lo entiendo un poco"],["confident","Lo uso con confianza"]])}${p.rirFamiliarity === "new" ? '<div class="notice"><strong>RIR = repeticiones en reserva.</strong> Si al terminar una serie podías hacer 2 repeticiones más con buena técnica, registra RIR 2.</div>' : ""}`,
     `<p class="muted">Ajusta el objetivo a tu disponibilidad real.</p>${select("Objetivo principal", "primaryGoal", [["strength","Ganar fuerza"],["hypertrophy","Ganar músculo"],["recomposition","Recomposición"],["general","Salud y constancia"]])}<div class="grid two">${field("Días por semana", "daysPerWeek", "number", 'min="1" max="7" inputmode="numeric"')}${field("Minutos por sesión", "sessionMinutes", "number", 'min="15" max="240" inputmode="numeric"')}</div>${select("Equipamiento", "equipment", [["commercial_gym","Gimnasio completo"],["home_gym","Gimnasio en casa"],["bodyweight","Peso corporal"]])}`,
     `<p class="muted">SETTA tiene en cuenta tu descanso y las indicaciones que compartas.</p>${field("Sueño promedio (horas)", "sleepHours", "text", 'inputmode="decimal" placeholder="7,5"')}<label class="field">Dolor o limitación que debamos respetar<textarea data-profile="limitationsNote" maxlength="300" placeholder="Déjalo vacío si entrenas con normalidad.">${escapeHtml(p.limitationsNote)}</textarea></label><div class="notice">Puedes actualizar estos datos cuando cambie tu situación.</div>`,
@@ -2208,7 +2332,7 @@ function applyRoutine() {
   }
   const hold = Boolean(state.profile?.hasLimitations) || train.readiness.energyLevel <= 2 || train.readiness.recoveryLevel <= 2 || train.readiness.issueType !== "none";
   if (train.routine.assigned) {
-    train.exercises = train.routine.assigned.exercises.map((item) => assignedExercise(item, hold));
+    train.exercises = train.routine.assigned.exercises.map((item) => assignedExercise(item, hold, train.unit));
   } else {
     const latest = train.routine.latest;
     const order = [];
@@ -2220,7 +2344,7 @@ function applyRoutine() {
     }
     train.exercises = order.map((key) => {
       const exercise = grouped.get(key);
-      const plan = coachPlan(exercise.sets, hold);
+      const plan = coachPlan(exercise.sets, hold, null, train.unit);
       return { ...exercise, coach: plan.reason, sets: plan.sets.map((set) => ({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) })) };
     });
   }
@@ -2233,14 +2357,14 @@ function applyRoutine() {
 }
 
 // One exercise of a coach's routine, prepared from the member's last time.
-function assignedExercise(item, hold) {
+function assignedExercise(item, hold, unit) {
   const target = { sets: item.sets, reps: item.reps, rir: item.rir };
   const last = exerciseHistory().get(exerciseIdentity(item.exerciseSlug, item.exercise))?.sessions.at(-1);
   const base = { exercise: item.exercise, slug: item.exerciseSlug, muscleGroup: item.muscleGroup };
   if (!last) {
     return { ...base, coach: `Tu entrenador pide ${item.sets} × ${item.reps} a RIR ${formatNumber(item.rir)}. Elige un peso con el que te queden unas ${formatNumber(item.rir)} repeticiones en reserva.`, sets: Array.from({ length: item.sets }, () => ({ weight: "", reps: String(item.reps), rir: String(item.rir) })) };
   }
-  const plan = coachPlan(last.sets, hold, target);
+  const plan = coachPlan(last.sets, hold, target, unit);
   return { ...base, coach: `${plan.reason} Tu entrenador pide ${item.sets} × ${item.reps} a RIR ${formatNumber(item.rir)}.`, sets: plan.sets.map((set) => ({ weight: String(set.weight), reps: String(set.reps), rir: String(set.rir) })) };
 }
 
@@ -2274,7 +2398,7 @@ function editWorkout(id) {
   for (const set of workout.sets || []) {
     const key = `${set.muscleGroup}|${set.exercise}`;
     if (!byKey.has(key)) { const item = { exercise:set.exercise, slug:set.exerciseSlug || null, muscleGroup:set.muscleGroup, sets:[] }; byKey.set(key,item); grouped.push(item); }
-    byKey.get(key).sets.push({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) });
+    byKey.get(key).sets.push(setInput(set, weightUnit()));
   }
   state.train = { ...emptyTrain(), stage:"details", editingIds:[workout.id], name:workout.name, workoutDate:workout.workoutDate, durationMinutes:String(workout.durationMinutes), notes:workout.notes || "", exercises:grouped, exerciseCount:grouped.length, muscleGroup:grouped[0]?.muscleGroup || "Pecho", readiness:workout.readiness || null, saveToken:workout.saveToken || makeToken() };
   state.tab = "train";
@@ -2284,7 +2408,7 @@ function editWorkout(id) {
 async function saveWorkout() {
   const train = state.train;
   if (!train.exercises.length || !train.exercises.every(exerciseComplete)) return toast("Completa todos los ejercicios y revisa los pesos decimales.", "error");
-  const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), exerciseSlug:exercise.slug || null, muscleGroup:exercise.muscleGroup, weight:parseWeight(set.weight), reps:Number(set.reps), rir:Number(set.rir) })));
+  const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), exerciseSlug:exercise.slug || null, muscleGroup:exercise.muscleGroup, weight:toKg(parseWeight(set.weight), train.unit || "kg"), reps:Number(set.reps), rir:Number(set.rir) })));
   const payload = { saveToken:train.saveToken, name:train.name.trim(), workoutDate:train.workoutDate, durationMinutes:Number(train.durationMinutes), notes:train.notes.trim(), readiness:train.readiness, sets };
   const previousBest = new Map([...exerciseHistory()].map(([key, exercise]) => [key, Math.max(...exercise.sessions.filter((session) => !train.editingIds.includes(session.id)).map((session) => session.best1rm), 0)]));
   try {
@@ -2456,7 +2580,7 @@ function handleAction(element) {
     const exercise = state.train.exercises[state.train.activeExercise];
     const session = exerciseHistory().get(exerciseIdentity(exercise.slug, exercise.exercise))?.sessions.filter((item) => !state.train.editingIds.includes(item.id)).at(-1);
     if (session) {
-      const plan = coachPlan(session.sets, Boolean(state.profile?.hasLimitations));
+      const plan = coachPlan(session.sets, Boolean(state.profile?.hasLimitations), null, state.train.unit || "kg");
       Object.assign(exercise, { coach: plan.reason, sets: plan.sets.map((set) => ({ weight:String(set.weight), reps:String(set.reps), rir:String(set.rir) })) });
       saveDraft();
       render();
@@ -2528,6 +2652,9 @@ function handleAction(element) {
   if (action === "previous-exercise") { if (state.train.activeExercise > 0) state.train.activeExercise -= 1; else state.train.stage = "details"; render(); revealExercise(); }
   if (action === "next-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de avanzar.","error"); state.train.activeExercise += 1; saveDraft(); render(); revealExercise(); }
   if (action === "add-exercise") { if (!exerciseComplete(state.train.exercises[state.train.activeExercise])) return toast("Completa este ejercicio antes de añadir otro.", "error"); if (state.train.exercises.length >= 30) return toast("El máximo es 30 ejercicios por sesión.", "error"); state.train.exercises.push(blankExercise(state.train.muscleGroup)); state.train.exerciseCount = state.train.exercises.length; state.train.activeExercise = state.train.exercises.length - 1; saveDraft(); render(); revealExercise(); }
+  if (action === "rest-start") startRest(Number(element.dataset.seconds));
+  if (action === "rest-extend") extendRest(15);
+  if (action === "rest-stop") { stopRest(); render(); }
   if (action === "add-set") { const sets = state.train.exercises[state.train.activeExercise].sets; sets.push({ ...(sets.at(-1) || {weight:"",reps:"",rir:"2"}) }); saveDraft(); render(); }
   if (action === "remove-set") { const sets = state.train.exercises[state.train.activeExercise].sets; if (sets.length > 1) sets.splice(Number(element.dataset.setIndex),1); saveDraft(); render(); }
   if (action === "save-workout") saveWorkout();
@@ -2538,6 +2665,15 @@ function handleAction(element) {
   if (action === "edit-profile") { state.profileEditing = true; state.profileStep = 0; render(); }
   if (action === "profile-cancel") { state.profileEditing = false; state.profileDraft = profileDraft(); render(); }
   if (action === "profile-back") { if (state.profileStep) state.profileStep -= 1; else if (state.profile) state.profileEditing = false; render(); }
+  if (action === "profile-unit") {
+    const draft = state.profileDraft;
+    const unit = element.dataset.unit;
+    const weight = profileNumber(draft.weight);
+    // The weight already typed keeps its meaning in the other unit.
+    if (Number.isFinite(weight) && unit !== draft.weightUnit) draft.weight = String(Math.round(fromKg(toKg(weight, draft.weightUnit), unit) * 10) / 10);
+    draft.weightUnit = unit;
+    render();
+  }
   if (action === "profile-experience") { state.profileDraft.hasTrainedBefore = element.dataset.value === "trained"; render(); }
   if (action === "show-tutorial") startTutorial();
   if (action === "logout") logout();
@@ -2555,11 +2691,27 @@ function resizeExercises(count) {
 
 function profileDraft() {
   const p = state.profile;
-  return { age:p ? String(p.age) : "", weightKg:p ? String(p.weightKg) : "", heightCm:p ? String(p.heightCm) : "",
+  const unit = weightUnit();
+  return { age:p ? String(p.age) : "", weightUnit:unit, weight:p ? String(fromKg(p.weightKg, unit)) : "", heightCm:p ? String(p.heightCm) : "",
     hasTrainedBefore:p?.hasTrainedBefore || false, trainingYears:p ? String(Number((p.trainingMonths / 12).toFixed(2))) : "1",
     rirFamiliarity:p?.rirFamiliarity || "new", primaryGoal:p?.primaryGoal || "hypertrophy", daysPerWeek:p ? String(p.daysPerWeek) : "3",
     sessionMinutes:p ? String(p.sessionMinutes) : "60", equipment:p?.equipment || "commercial_gym", sleepHours:p ? String(p.sleepHours) : "7",
     limitationsNote:p?.limitationsNote || "" };
+}
+
+// A session being registered keeps its weights when the unit changes.
+function convertTrainUnit(unit) {
+  const train = state.train;
+  const from = train.unit || "kg";
+  if (from === unit) return;
+  for (const exercise of train.exercises) {
+    for (const set of exercise.sets) {
+      const weight = parseWeight(set.weight);
+      if (weight !== null) set.weight = String(fromKg(toKg(weight, from), unit));
+    }
+  }
+  train.unit = unit;
+  saveDraft();
 }
 
 function openProfile() {
@@ -2576,7 +2728,7 @@ function profileNumber(value) {
 
 function validateProfileStep() {
   const p = state.profileDraft;
-  if (state.profileStep === 0 && (!Number.isInteger(profileNumber(p.age)) || profileNumber(p.age) < 13 || profileNumber(p.age) > 90 || !Number.isFinite(profileNumber(p.weightKg)) || profileNumber(p.weightKg) < 25 || profileNumber(p.weightKg) > 350 || !Number.isInteger(profileNumber(p.heightCm)) || profileNumber(p.heightCm) < 100 || profileNumber(p.heightCm) > 250)) return "Revisa tu edad, peso y altura para continuar.";
+  if (state.profileStep === 0 && (!Number.isInteger(profileNumber(p.age)) || profileNumber(p.age) < 13 || profileNumber(p.age) > 90 || !Number.isFinite(profileNumber(p.weight)) || toKg(profileNumber(p.weight), p.weightUnit) < 25 || toKg(profileNumber(p.weight), p.weightUnit) > 350 || !Number.isInteger(profileNumber(p.heightCm)) || profileNumber(p.heightCm) < 100 || profileNumber(p.heightCm) > 250)) return "Revisa tu edad, peso y altura para continuar.";
   if (state.profileStep === 1 && p.hasTrainedBefore && (!Number.isFinite(profileNumber(p.trainingYears)) || profileNumber(p.trainingYears) < .25 || profileNumber(p.trainingYears) > 60)) return "Indica aproximadamente cuántos años has entrenado.";
   if (state.profileStep === 2 && (!Number.isInteger(profileNumber(p.daysPerWeek)) || profileNumber(p.daysPerWeek) < 1 || profileNumber(p.daysPerWeek) > 7 || !Number.isInteger(profileNumber(p.sessionMinutes)) || profileNumber(p.sessionMinutes) < 15 || profileNumber(p.sessionMinutes) > 240)) return "Revisa los días disponibles y la duración de la sesión.";
   if (state.profileStep === 3 && (!Number.isFinite(profileNumber(p.sleepHours)) || profileNumber(p.sleepHours) < 3 || profileNumber(p.sleepHours) > 14)) return "Indica entre 3 y 14 horas de sueño.";
@@ -2590,7 +2742,7 @@ async function saveProfile(event) {
   if (state.profileStep < 3) { state.profileStep += 1; render(); return; }
   const values = state.profileDraft;
   const payload = {
-    age:profileNumber(values.age), weightKg:profileNumber(values.weightKg), heightCm:profileNumber(values.heightCm),
+    age:profileNumber(values.age), weightKg:toKg(profileNumber(values.weight), values.weightUnit), weightUnit:values.weightUnit, heightCm:profileNumber(values.heightCm),
     hasTrainedBefore:values.hasTrainedBefore, trainingMonths:values.hasTrainedBefore ? Math.round(profileNumber(values.trainingYears)*12) : 0,
     rirFamiliarity:values.rirFamiliarity, primaryGoal:values.primaryGoal, daysPerWeek:profileNumber(values.daysPerWeek),
     sessionMinutes:profileNumber(values.sessionMinutes), equipment:values.equipment, sleepHours:profileNumber(values.sleepHours),
@@ -2600,6 +2752,7 @@ async function saveProfile(event) {
     const firstProfile = !state.profile;
     const { profile } = await api("/api/training-profile", { method:"PUT", body:JSON.stringify(payload) });
     state.profile = profile;
+    convertTrainUnit(weightUnit());
     toast("Tu punto de partida quedó guardado.");
     if (firstProfile) startTutorial();
     else { state.profileEditing = false; state.profileDraft = profileDraft(); render(); }
@@ -2623,6 +2776,7 @@ async function finishTutorial() {
 
 async function logout() {
   try { await api("/api/auth/logout", { method:"POST" }); } catch {}
+  stopRest();
   state.user = null;
   state.profile = null;
   state.workouts = [];
@@ -2672,6 +2826,8 @@ function scheduleTutorialPosition() {
   });
 }
 window.addEventListener("resize", scheduleTutorialPosition);
+// Timers are throttled while the app is in the background; catch up on return.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tickRest(); });
 window.addEventListener("scroll", scheduleTutorialPosition, true);
 
 window.addEventListener("focus", async () => {

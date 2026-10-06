@@ -42,13 +42,16 @@ node scripts/checks/service-worker.mjs   # caché, modo sin red y CSP
 node scripts/checks/session-expiry.mjs   # caducidad de sesiones
 node scripts/checks/gym-isolation.mjs    # aislamiento entre gimnasios y entre socios (solo API)
 node scripts/checks/gym-ui.mjs           # unirse, panel, roles, rutinas asignadas y marca
+node scripts/checks/rest-timer.mjs       # temporizador de descanso
+node scripts/checks/units.mjs            # kilos y libras
+node scripts/checks/rate-limit.mjs       # límite de intentos (solo API)
 ```
 
 Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. `SETTA_SCREENSHOTS=<carpeta>` hace que `gym-ui.mjs` guarde una captura de cada pantalla. Al añadir un flujo, añade o amplía su comprobación. Para probar la API a mano, usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
 
 ## Reglas técnicas
 
-- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0007` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
+- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0009` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
 - API: el JSON va en camelCase y la base en snake_case; la conversión está en `serialize*`. Toda consulta filtra por `user_id`, y para editar o borrar se usa `WHERE id = ? AND user_id = ?`.
 - Gimnasios: la única excepción a filtrar por `user_id`. Toda ruta que lee datos de otra cuenta pasa antes por `gymAccess()` en `src/worker.js`: quien llama debe ser miembro activo del gimnasio con un rol permitido, y cada cuenta afectada, miembro activo del mismo gimnasio. Lo de un gimnasio se edita con `WHERE id = ? AND gym_id = ?`. El dueño y los entrenadores solo reciben agregados (última sesión, días de la semana, meta, récords), nunca sesiones, series, notas ni molestias; un socio nunca ve a otro socio. `RISK_DAYS` está en `src/worker.js` y en `public/app.js` y deben coincidir. Si añades una ruta de gimnasio, amplía `scripts/checks/gym-isolation.mjs`.
 - Idempotencia: `POST /api/workouts` usa `saveToken`, con `UNIQUE(user_id, save_token)`. La transferencia desde Sites usa `sites-transfer-<sourceId>`.
@@ -62,6 +65,8 @@ Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. `SE
 - Migración Sites: `/api/migrations/sites/prepare` solo acepta el origen de la demo y un JWT ES256 firmado. `/claim` requiere sesión. No cambies `SITES_MIGRATION_PUBLIC_JWK` sin coordinarlo con la demo.
 - `wrangler.jsonc`: el `database_id` de marcador se queda así; CI lo reemplaza al desplegar. No le pongas comentarios: `scripts/configure-cloudflare.mjs` lo lee con `JSON.parse`.
 - Cabeceras: `assets.run_worker_first` hace que el Worker atienda también los archivos estáticos, y `secureAssetResponse()` les pone la CSP y el resto de cabeceras. Compruébalo con `curl -I` sobre `/` y `/app.js` en `wrangler dev`.
+- Pesos: la base guarda kilos. Con `weight_unit = 'lb'` en el perfil, `app.js` convierte al escribir y al mostrar (`fromKg`, `toKg`, `formatWeight`); cada sesión en curso lleva su unidad en `train.unit`. `coachPlan()` recibe kilos y devuelve la unidad pedida.
+- Límite de intentos: `RATE_LIMITS` en `src/worker.js` (tabla `rate_limits`). Una ruta nueva que valide un secreto o un código usa `rateSubjects()`, `rateLimited()` y `countAttempt()`, y se amplía `scripts/checks/rate-limit.mjs`.
 - Fechas: lo que se compara con `CURRENT_TIMESTAMP` se guarda con `sqliteTimestamp()`, no con `toISOString()`.
 - No tocar `recovery/sites-production/`.
 - Commits: en inglés con prefijo convencional (`feat:`, `fix:`, `ci:`, `docs:`).

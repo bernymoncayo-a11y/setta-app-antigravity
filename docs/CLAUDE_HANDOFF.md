@@ -1,6 +1,6 @@
 # Traspaso de SETTA a Claude Code
 
-Actualizado: 1 de octubre de 2026. Este documento resume decisiones y trabajo del proyecto, no exporta conversaciones privadas de ChatGPT.
+Actualizado: 6 de octubre de 2026. Este documento resume decisiones y trabajo del proyecto, no exporta conversaciones privadas de ChatGPT.
 
 ## Dónde está el proyecto
 
@@ -54,6 +54,14 @@ Punto 2 de la hoja de ruta (fase 1, gimnasio mínimo vendible), en cuatro partes
 - **Marca:** nombre en la cabecera y color en todos los tokens de acento (`brandTokens()`).
 
 Verificado en Chromium sin interfaz a 390×844 con `scripts/checks/gym-isolation.mjs` y `scripts/checks/gym-ui.mjs`, y con 3.000 socios sembrados en la D1 local. Falta Safari, la PWA instalada en iPhone y el logo del gimnasio. En la página «Pantallas» de Figma se añadieron «Unirse al gimnasio», «Panel del gimnasio» y «Rutina asignada» con las variables `SETTA` y los estilos `SETTA/*`; no se pudieron revisar con una captura porque el plan gratuito agotó las llamadas del conector, y faltan el editor de rutinas, la hoja para asignar y la tarjeta de marca.
+
+## Fase 0: descanso, libras y límite de intentos (6 de octubre de 2026)
+
+- **Temporizador de descanso (0.8):** en el editor de ejercicios hay 1:00, 1:30, 2:00 y 3:00. La cuenta atrás flota sobre la barra inferior, se basa en una hora de fin (sobrevive a los renders, al cambio de pestaña y a la app en segundo plano) y cada segundo solo cambia su propio nodo. Al terminar: toast y vibración donde exista (en iPhone no hay). La duración preferida va en `localStorage` por usuario; nada llega al entrenamiento ni a la base, y el tutorial no lo muestra.
+- **Libras (0.7, migración 0007):** `training_profiles.weight_unit` ('kg' o 'lb'). La base sigue en kilos; `app.js` convierte al escribir y al mostrar (`fromKg`, `toKg`, `formatWeight`) y redondea para que un peso escrito en libras se lea igual al editar. Cada sesión en curso guarda su unidad (`train.unit`) y se convierte si cambia el perfil. El Coach sube 5 lb desde 45 lb y 2,5 lb por debajo. Falta confirmar con los gimnasios de Quito qué usan.
+- **Límite de intentos (parte del 0.5, migración 0008):** ver `docs/SECURITY.md`. La recuperación de contraseña no está: espera a que Bernardo elija proveedor de correo y guarde la clave como secreto de Cloudflare.
+
+Verificado en Chromium sin interfaz a 390×844 con `scripts/checks/rest-timer.mjs`, `units.mjs` y `rate-limit.mjs`, además de las comprobaciones anteriores. Falta Safari y la PWA instalada en iPhone (sobre todo el temporizador con la pantalla bloqueada).
 
 ## Decisiones y pendientes
 
