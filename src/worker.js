@@ -85,7 +85,7 @@ async function handleApi(request, env, url, ctx) {
   }
 
   if (url.pathname === "/api/workouts") {
-    if (request.method === "GET") return listWorkouts(env, user.id);
+    if (request.method === "GET") return listWorkouts(env, user.id, url.searchParams);
     if (request.method === "POST") return createWorkout(request, env, user.id);
     if (request.method === "PUT") return updateWorkout(request, env, user.id);
     if (request.method === "DELETE") return deleteWorkout(env, user.id, url.searchParams.get("id"));
@@ -829,20 +829,39 @@ async function patchTrainingProfile(request, env, userId) {
   return getTrainingProfile(env, userId);
 }
 
-async function listWorkouts(env, userId) {
+// History comes in pages, newest first. `before` is the cursor of the last
+// session already loaded ("YYYY-MM-DD_<id>"). The sets are read through a
+// subquery, never a list of bound ids: D1 refuses more than 100 parameters.
+const WORKOUT_PAGE = 60;
+const MAX_WORKOUT_PAGE = 100;
+
+async function listWorkouts(env, userId, params) {
+  const limit = Math.min(MAX_WORKOUT_PAGE, Math.max(1, Number.parseInt(params.get("limit"), 10) || WORKOUT_PAGE));
+  const rawCursor = params.get("before");
+  const cursor = rawCursor ? /^(\d{4}-\d{2}-\d{2})_(\d{1,20})$/.exec(rawCursor) : null;
+  if (rawCursor && !cursor) return json({ error: "Cursor de historial inválido." }, 400);
+  const older = cursor ? "AND (workout_date < ? OR (workout_date = ? AND id < ?))" : "";
+  const olderBinds = cursor ? [cursor[1], cursor[1], Number(cursor[2])] : [];
+
   const workouts = await env.SETTA_DB.prepare(
     `SELECT * FROM workouts
-     WHERE user_id = ?
-     ORDER BY workout_date DESC, id DESC`,
-  ).bind(userId).all();
+     WHERE user_id = ? ${older}
+     ORDER BY workout_date DESC, id DESC
+     LIMIT ?`,
+  ).bind(userId, ...olderBinds, limit + 1).all();
+  const page = workouts.results.slice(0, limit);
+  if (!page.length) return json({ workouts: [], nextCursor: null, olderBests: {} });
 
-  if (!workouts.results.length) return json({ workouts: [] });
-  const placeholders = workouts.results.map(() => "?").join(",");
   const sets = await env.SETTA_DB.prepare(
-    `SELECT * FROM workout_sets
-     WHERE workout_id IN (${placeholders})
-     ORDER BY workout_id, set_order, id`,
-  ).bind(...workouts.results.map((item) => item.id)).all();
+    `SELECT ws.* FROM workout_sets ws
+     WHERE ws.workout_id IN (
+       SELECT id FROM workouts
+       WHERE user_id = ? ${older}
+       ORDER BY workout_date DESC, id DESC
+       LIMIT ?
+     )
+     ORDER BY ws.workout_id, ws.set_order, ws.id`,
+  ).bind(userId, ...olderBinds, limit).all();
 
   const grouped = new Map();
   for (const set of sets.results) {
@@ -851,9 +870,40 @@ async function listWorkouts(env, userId) {
     grouped.set(set.workout_id, list);
   }
 
+  const last = page.at(-1);
+  const more = workouts.results.length > limit;
   return json({
-    workouts: workouts.results.map((workout) => serializeWorkout(workout, grouped.get(workout.id) || [])),
+    workouts: page.map((workout) => serializeWorkout(workout, grouped.get(workout.id) || [])),
+    nextCursor: more ? `${last.workout_date}_${last.id}` : null,
+    olderBests: more ? await olderExerciseBests(env, userId, last) : {},
   });
+}
+
+// Best marks per exercise in the sessions older than the page, so the app can
+// tell a real record from one that only beats what it has loaded. Keyed like
+// exerciseIdentity() in public/app.js; same 1RM formula as estimate1rm().
+async function olderExerciseBests(env, userId, last) {
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT ws.exercise_slug, ws.exercise,
+       MAX(CASE WHEN ws.reps <= 1 THEN ws.weight ELSE ws.weight * (1 + MIN(ws.reps, 12) / 30.0) END) AS best_1rm,
+       MAX(ws.reps) AS top_reps,
+       MAX(ws.weight) AS top_weight
+     FROM workout_sets ws
+     JOIN workouts w ON w.id = ws.workout_id
+     WHERE w.user_id = ? AND (w.workout_date < ? OR (w.workout_date = ? AND w.id < ?))
+     GROUP BY ws.exercise_slug, lower(trim(ws.exercise))`,
+  ).bind(userId, last.workout_date, last.workout_date, last.id).all();
+  const bests = {};
+  for (const row of rows.results) {
+    const key = resolveExerciseSlug(row.exercise_slug, row.exercise) || `name:${exerciseKey(row.exercise)}`;
+    const current = bests[key] || { best1rm: 0, topReps: 0, topWeight: 0 };
+    bests[key] = {
+      best1rm: Math.max(current.best1rm, Math.round(row.best_1rm * 100) / 100),
+      topReps: Math.max(current.topReps, row.top_reps),
+      topWeight: Math.max(current.topWeight, row.top_weight),
+    };
+  }
+  return bests;
 }
 
 async function createWorkout(request, env, userId) {

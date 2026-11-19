@@ -47,7 +47,7 @@ Los umbrales son hipótesis para tener con qué comparar, no cifras del sector.
 - **Activar la recuperación de contraseña.** Con miles de usuarios será la primera causa de soporte. El flujo está hecho; falta un dominio propio verificado en Resend y sus dos secretos en Cloudflare, y probar un correo real.
 - **Cuentas de gimnasio:** hechas (puntos 1.1 a 1.4). Falta probarlas con el dueño y los entrenadores del primer gimnasio, en un iPhone real.
 - **Términos, privacidad y consentimiento** conforme a la ley de protección de datos de Ecuador. Las notas de molestias son datos sensibles. Hay que revisarlo con un abogado.
-- **Infraestructura de pago.** El plan gratuito de Cloudflare limita las peticiones diarias y las lecturas de la base; hoy cada archivo estático cuenta como petición y `GET /api/workouts` devuelve todo el historial en cada carga. El panel del gimnasio lee del orden de 350.000 filas por apertura con 3.000 socios y 1.200 activos en la semana (los récords recorren el último año de quienes entrenaron), así que con el plan gratuito apenas aguanta una docena de aperturas al día. Antes del piloto: plan de pago de Workers, historial paginado y un dominio propio.
+- **Infraestructura de pago.** El plan gratuito de Cloudflare limita las peticiones diarias y las lecturas de la base; hoy cada archivo estático cuenta como petición. `GET /api/workouts` ya devuelve el historial en páginas de 60 sesiones. El panel del gimnasio lee del orden de 350.000 filas por apertura con 3.000 socios y 1.200 activos en la semana (los récords recorren el último año de quienes entrenaron), así que con el plan gratuito apenas aguanta una docena de aperturas al día. Antes del piloto: plan de pago de Workers y un dominio propio.
 - **Confirmar las unidades.** La app solo usa kilos. Si las mancuernas y los discos de estos gimnasios están en libras, hay que añadirlas antes de empezar.
 - **Soporte:** un número de WhatsApp y una persona que responda durante el piloto.
 
@@ -184,7 +184,7 @@ Riesgos:
 | 0.3 | «La vez anterior» al registrar, con la sugerencia del Coach | Strong, Hevy | Editor | Mediano | Hecho |
 | 0.4 | Coach por reglas: progresión según RIR y avisos de la semana | Alpha Progression, RP Hypertrophy | `app.js` | Mediano | Hecho |
 | 0.5 | Recuperación de contraseña y límite de intentos (falta activar el correo en producción: dominio y secretos de Resend) | Requisito del piloto | Worker, proveedor de correo | Mediano | Hecho, sin activar |
-| 0.6 | Historial paginado y plan de pago de Cloudflare | Requisito del piloto | Worker, `app.js` | Mediano | Pendiente |
+| 0.6 | Historial paginado y plan de pago de Cloudflare | Requisito del piloto | Worker, `app.js` | Mediano | Hecho en parte (falta contratar el plan de pago) |
 | 0.7 | Libras como preferencia del perfil (falta confirmar qué usan los gimnasios de Quito) | Requisito del piloto | Perfil, formato | Mediano | Hecho |
 | 0.8 | Temporizador de descanso | Strong, Hevy | Editor | Pequeño | Hecho |
 | 0.9 | Peso corporal y medidas en el tiempo | JEFIT, Tecnofit | Migración, perfil, progreso | Mediano | Pendiente |
@@ -278,6 +278,7 @@ Consultadas el 5 de octubre de 2026. Varias comparativas son blogs de los propio
 
 ## Registro de cambios
 
+- 19 nov 2026 (historial paginado): hecho el historial del 0.6. `GET /api/workouts` devolvía todo y armaba una consulta con un parámetro por sesión; D1 admite 100, así que un socio con más de 100 sesiones veía la pantalla de acceso cada vez que abría la app. Ahora va en páginas de 60, con las mejores marcas de lo no cargado para no anunciar récords falsos. Falta contratar el plan de pago de Workers.
 - 5 oct 2026: primera versión. Tres familias de competidores, cifras de mercado, inventario de SETTA y hoja de ruta en cuatro fases.
 - 6 oct 2026 (recuperación de contraseña): hecho el resto del 0.5 con Resend como proveedor (migración 0009). Queda apagado en producción hasta que haya un dominio verificado y los secretos `RESEND_API_KEY` y `MAIL_FROM`; nunca se ha enviado un correo real. Las pantallas no están en Figma porque el conector agotó sus llamadas del mes.
 - 6 oct 2026 (fase 0): hechos el 0.8 (temporizador de descanso) y el 0.7 (libras, migración 0007), y el límite de intentos del 0.5 (migración 0008). La recuperación de contraseña espera a elegir un proveedor de correo. El 0.6 queda para rediseñarlo con el plan de pago de Cloudflare.
