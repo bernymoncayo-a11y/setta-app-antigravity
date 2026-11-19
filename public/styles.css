@@ -393,6 +393,7 @@ html.has-rest .layout { padding-bottom: calc(200px + env(safe-area-inset-bottom)
 .list-item > div:first-child { min-width: 0; }
 .list-item strong { display: block; overflow: hidden; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .list-item small { display: block; margin-top: 3px; color: var(--color-text-3); font-size: var(--text-small); line-height: 1.4; }
+.history-more { margin-top: var(--space-3); }
 .row-actions { display: flex; flex: none; gap: 2px; }
 
 /* Gym: invite, people and the sheets to join, create and change a role */

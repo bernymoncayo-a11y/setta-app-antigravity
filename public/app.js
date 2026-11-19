@@ -47,6 +47,11 @@ const state = {
   user: null,
   profile: null,
   workouts: [],
+  // History comes in pages, newest first: the cursor of the next older page
+  // (null once everything is loaded) and the best marks of what is not loaded.
+  workoutsCursor: null,
+  olderBests: {},
+  workoutsLoading: false,
   tab: "dashboard",
   progressRoutine: null,
   progressSessionId: null,
@@ -696,17 +701,57 @@ async function boot() {
 async function loadData() {
   const [profileData, workoutsData, assignedData] = await Promise.all([
     api("/api/training-profile"),
-    api("/api/workouts"),
+    api(`/api/workouts?limit=${WORKOUT_PAGE}`),
     api("/api/gyms/routines").catch(() => ({ routines: [] })),
     loadGyms(),
   ]);
   state.assignedRoutines = assignedData.routines || [];
   state.profile = profileData.profile;
   state.workouts = workoutsData.workouts || [];
+  state.workoutsCursor = workoutsData.nextCursor || null;
+  state.olderBests = workoutsData.olderBests || {};
   restoreDraft();
   // An invite link asks first; the profile and the tutorial follow.
   if (state.gymInvite.code) openGymJoin();
   else continueOnboarding();
+}
+
+const WORKOUT_PAGE = 60;
+
+// Appends the next older page of history. Analyses use what is loaded; records
+// also weigh olderBests, so a mark is never called a record by mistake.
+async function loadMoreWorkouts() {
+  if (!state.workoutsCursor || state.workoutsLoading) return false;
+  state.workoutsLoading = true;
+  render();
+  try {
+    const data = await api(`/api/workouts?limit=${WORKOUT_PAGE}&before=${encodeURIComponent(state.workoutsCursor)}`);
+    const known = new Set(state.workouts.map((workout) => workout.id));
+    state.workouts = [...state.workouts, ...(data.workouts || []).filter((workout) => !known.has(workout.id))];
+    state.workoutsCursor = data.nextCursor || null;
+    state.olderBests = data.olderBests || {};
+    return true;
+  } catch (error) {
+    toast(error.message, "error");
+    return false;
+  } finally {
+    state.workoutsLoading = false;
+    render();
+  }
+}
+
+// Loads older pages until the history reaches back to `date` (YYYY-MM-DD).
+async function ensureWorkoutsFrom(date) {
+  while (state.workoutsCursor && (state.workouts.at(-1)?.workoutDate || "9999") > date) {
+    if (!(await loadMoreWorkouts())) return;
+  }
+}
+
+// Best estimated 1RM of an exercise before now, loaded or not, leaving out
+// the sessions being edited.
+function bestBefore(key, excludeIds = []) {
+  const loaded = exerciseHistory().get(key)?.sessions.filter((session) => !excludeIds.includes(session.id)).map((session) => session.best1rm) || [];
+  return Math.max(0, state.olderBests[key]?.best1rm || 0, ...loaded);
 }
 
 function continueOnboarding() {
@@ -1027,6 +1072,7 @@ function moveCalendarMonth(delta) {
   state.calendarSelectedDate = null;
   state.calendarDirection = delta > 0 ? "forward" : "back";
   render();
+  ensureWorkoutsFrom(`${state.calendarMonth}-01`);
 }
 
 function renderTrain() {
@@ -1271,12 +1317,13 @@ function renderStrengthCard() {
   if (!exercises.length) return "";
   if (!exercises.some((exercise) => exercise.key === state.progressExercise)) state.progressExercise = exercises[0].key;
   const selected = exercises.find((exercise) => exercise.key === state.progressExercise);
-  const weighted = selected.sessions.some((session) => session.topWeight > 0);
+  const older = state.olderBests[selected.key];
+  const weighted = selected.sessions.some((session) => session.topWeight > 0) || older?.topWeight > 0;
   const value = (session) => (weighted ? fromKg(session.best1rm) : session.topReps);
   const unit = weighted ? ` ${weightUnit()}` : " reps";
   const sessions = selected.sessions.slice(-10);
   const values = sessions.map(value);
-  const best = Math.max(...selected.sessions.map(value));
+  const best = Math.max(...selected.sessions.map(value), older ? (weighted ? fromKg(older.best1rm) : older.topReps) : 0);
   const first = value(selected.sessions[0]);
   const change = selected.sessions.length > 1 && first > 0 ? Math.round(((values.at(-1) - first) / first) * 100) : null;
   const low = Math.min(...values);
@@ -1291,7 +1338,7 @@ function renderStrengthCard() {
     <div class="rir-summary">
       <div><small>${weighted ? "1RM ESTIMADO" : "MEJOR SERIE"}</small><strong>${formatNumber(Math.round(values.at(-1) * 10) / 10)}<span>${unit}</span></strong></div>
       <div><small>RÉCORD</small><strong>${formatNumber(Math.round(best * 10) / 10)}<span>${unit}</span></strong></div>
-      <div><small>DESDE EL INICIO</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
+      <div><small>${state.workoutsCursor ? `DESDE ${new Intl.DateTimeFormat("es-EC", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${selected.sessions[0].date}T12:00:00Z`)).toUpperCase()}` : "DESDE EL INICIO"}</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
     </div>
     <svg class="strength-chart" viewBox="0 0 300 96" role="img" aria-label="Evolución de ${escapeHtml(selected.name)} en las últimas ${sessions.length} sesiones">
       ${points.length > 1 ? `<polyline points="${points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>` : ""}
@@ -1330,7 +1377,8 @@ function renderVolumeCard() {
 function renderHistory() {
   return `
     <div class="page-head"><div><p class="section-label">REGISTRO</p><h1 class="page-title">Historial de sesiones</h1><p class="muted">Revisa, corrige o reutiliza cualquier entrenamiento.</p></div><button class="btn secondary" data-action="new-workout">${icon("plus")}Nueva sesión</button></div>
-    <section class="card"><div class="list">${state.workouts.length ? state.workouts.map(workoutRow).join("") : emptyState("Tu historial está listo para empezar.")}</div></section>
+    <section class="card"><div class="list">${state.workouts.length ? state.workouts.map(workoutRow).join("") : emptyState("Tu historial está listo para empezar.")}</div>
+    ${state.workoutsCursor ? `<button class="btn ghost full history-more" data-action="history-more" ${state.workoutsLoading ? "disabled" : ""}>${state.workoutsLoading ? "Cargando…" : `Cargar sesiones anteriores al ${formatDate(state.workouts.at(-1).workoutDate)}`}</button>` : ""}</section>
   `;
 }
 
@@ -2645,8 +2693,9 @@ function coachInsights() {
     const sessions = exercise.sessions;
     const latest = sessions.at(-1);
     lastTrained.set(exercise.group, Math.min(lastTrained.get(exercise.group) ?? Infinity, daysSince(latest.date)));
-    if (sessions.length < 2 || latest.best1rm <= 0) continue;
-    const earlierBest = Math.max(...sessions.slice(0, -1).map((session) => session.best1rm));
+    const older = state.olderBests[exercise.key]?.best1rm || 0;
+    if ((sessions.length < 2 && !older) || latest.best1rm <= 0) continue;
+    const earlierBest = Math.max(older, ...sessions.slice(0, -1).map((session) => session.best1rm));
     if (latest.best1rm > earlierBest && week.some((day) => day.date === latest.date)) records.push(exercise.name);
     const recent = sessions.slice(-3);
     if (sessions.length >= 4 && daysSince(latest.date) <= 21 && Math.max(...recent.map((session) => session.best1rm)) <= Math.max(...sessions.slice(0, -3).map((session) => session.best1rm))) stalled.push(exercise.name);
@@ -2761,7 +2810,7 @@ async function saveWorkout() {
   if (!train.exercises.length || !train.exercises.every(exerciseComplete)) return toast("Completa todos los ejercicios y revisa los pesos decimales.", "error");
   const sets = train.exercises.flatMap((exercise) => exercise.sets.map((set) => ({ exercise:exercise.exercise.trim(), exerciseSlug:exercise.slug || null, muscleGroup:exercise.muscleGroup, weight:toKg(parseWeight(set.weight), train.unit || "kg"), reps:Number(set.reps), rir:Number(set.rir) })));
   const payload = { saveToken:train.saveToken, name:train.name.trim(), workoutDate:train.workoutDate, durationMinutes:Number(train.durationMinutes), notes:train.notes.trim(), readiness:train.readiness, sets };
-  const previousBest = new Map([...exerciseHistory()].map(([key, exercise]) => [key, Math.max(...exercise.sessions.filter((session) => !train.editingIds.includes(session.id)).map((session) => session.best1rm), 0)]));
+  const previousBest = new Map([...new Set([...exerciseHistory().keys(), ...Object.keys(state.olderBests)])].map((key) => [key, bestBefore(key, train.editingIds)]));
   try {
     const data = await api("/api/workouts", { method:train.editingIds.length ? "PUT" : "POST", body:JSON.stringify(train.editingIds.length ? { ...payload, ids:train.editingIds } : payload) });
     localStorage.removeItem(draftKey());
@@ -3015,7 +3064,8 @@ function handleAction(element) {
   if (action === "assign-more") loadAssignMembers(true);
   if (action === "assign-save") saveAssignments();
   if (action === "select-exercise") { state.progressExercise = element.dataset.exerciseKey; render(); }
-  if (action === "open-calendar") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
+  if (action === "history-more") loadMoreWorkouts();
+  if (action === "open-calendar") { state.calendarDirection = "none"; state.modal = "calendar"; render(); ensureWorkoutsFrom(`${state.calendarMonth}-01`); }
   if (action === "calendar-prev") moveCalendarMonth(-1);
   if (action === "calendar-next") moveCalendarMonth(1);
   if (action === "calendar-day") { state.calendarSelectedDate = element.dataset.date; state.modal = "calendar-day"; render(); }
@@ -3161,6 +3211,8 @@ async function logout() {
   state.user = null;
   state.profile = null;
   state.workouts = [];
+  state.workoutsCursor = null;
+  state.olderBests = {};
   state.gyms = [];
   state.gymId = null;
   state.gymMembers = emptyMembers();
