@@ -1024,6 +1024,10 @@ async function handleGyms(request, env, url, user) {
   if (action) return null;
 
   if (section === "dashboard" && itemId === null && method === "GET") return gymDashboard(env, user.id, gymId);
+  if (section === "finance" && itemId === null && method === "GET") return gymFinance(env, user.id, gymId);
+  if (section === "payments" && itemId === null && method === "POST") return recordPayments(request, env, user.id, gymId);
+  if (section === "payments" && itemId !== null && method === "DELETE") return deletePayment(env, user.id, gymId, itemId);
+  if (section === "expenses" && itemId === null && method === "PUT") return saveExpenses(request, env, user.id, gymId);
   if (section === "members" && itemId === null && method === "GET") return listGymMembers(env, user.id, gymId, url.searchParams);
   if (section === "members" && itemId !== null && method === "PATCH") return changeGymRole(request, env, user.id, gymId, itemId);
   if (section === "leave" && itemId === null && method === "POST") return leaveGym(env, user.id, gymId);
@@ -1295,6 +1299,291 @@ async function gymDashboard(env, userId, gymId) {
       previous: Math.round(row.previous * 10) / 10,
     })),
     recordCount: records.results[0]?.total || 0,
+  });
+}
+
+// Finances: the payments the owner records for each member and the gym's
+// monthly costs, read together with what SETTA already knows (who trains, who
+// joined, who stopped). Owner only. Nothing here is estimated: a figure
+// without data comes back as null and the page says what to record.
+const PAYMENT_PLANS = ["mensual", "trimestral", "semestral", "anual", "otro"];
+const PAYMENT_STATUSES = ["pagado", "pendiente"];
+const EXPENSE_CATEGORIES = ["arriendo", "nomina", "servicios", "mantenimiento", "marketing", "otros"];
+const MAX_PAYMENT_ROWS = 2000;
+const FINANCE_MONTHS = 12;
+// The scorecard's targets, the same for every gym. `basis` is shown next to
+// each one so the owner sees where it comes from.
+const FINANCE_TARGETS = {
+  collection: { target: 0.95, better: "higher", basis: "Estándar de SETTA: menos de 1 de cada 20 cuotas sin cobrar." },
+  margin: { target: 0.25, better: "higher", basis: "Cadenas grandes reportan 30–40 % de margen EBITDA (Smart Fit 31,6 % y clubes propios de Planet Fitness 37,6 % en 2024)." },
+  revenuePerMember: { target: null, better: "higher", basis: "Que no baje del promedio de los 3 meses anteriores." },
+  churn: { target: 0.034, better: "lower", basis: "La industria retiene 66,4 % de sus socios al año (Health & Fitness Association, 2025), unos 3,4 % de bajas al mes." },
+  retention90: { target: 0.7, better: "higher", basis: "Estándar de SETTA: la mitad de los socios nuevos se va en sus primeros 6 meses (IHRSA); a 90 días deberían seguir 7 de cada 10." },
+  activation: { target: 0.8, better: "higher", basis: "Estándar de SETTA: 8 de cada 10 socios nuevos entrenan en su primera semana." },
+  atRisk: { target: 0.15, better: "lower", basis: `Estándar de SETTA: menos de 15 % de los socios con ${RISK_DAYS} días o más sin registrar.` },
+  routines: { target: 0.5, better: "higher", basis: "Estándar de SETTA: la mitad de los socios con una rutina asignada por el equipo." },
+  habit: { target: 0.5, better: "higher", basis: "Estándar de SETTA: la mitad de los socios activos registra 2 o más sesiones por semana (8 al mes)." },
+};
+
+function monthShift(month, delta) {
+  const [year, number] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, number - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+
+function monthEnd(month) {
+  const [year, number] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
+}
+
+function isCalendarDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+function parseMoneyCents(value) {
+  const text = String(value ?? "").trim().replace(/\s|\$/g, "").replace(",", ".");
+  return text === "" || !/^\d+(\.\d{1,2})?$/.test(text) ? NaN : Math.round(Number(text) * 100);
+}
+
+function validatePayment(row) {
+  const payment = {
+    userId: row.userId == null || row.userId === "" ? null : Number(row.userId),
+    email: row.email ? normalizeEmail(row.email) : "",
+    paidOn: String(row.paidOn ?? "").trim(),
+    amountCents: parseMoneyCents(row.amount),
+    plan: String(row.plan || "mensual").trim().toLowerCase(),
+    months: row.months == null || row.months === "" ? 1 : Number(row.months),
+    status: String(row.status || "pagado").trim().toLowerCase(),
+  };
+  if (payment.userId === null && !payment.email) payment.error = "Falta el socio: su correo de SETTA.";
+  else if (payment.userId !== null && !Number.isSafeInteger(payment.userId)) payment.error = "Socio inválido.";
+  else if (!isCalendarDate(payment.paidOn)) payment.error = "La fecha debe ser AAAA-MM-DD.";
+  else if (!integerIn(payment.amountCents, 1, 10_000_000)) payment.error = "El monto debe estar entre 0,01 y 100000, con punto o coma para los centavos.";
+  else if (!PAYMENT_PLANS.includes(payment.plan)) payment.error = `El plan debe ser ${PAYMENT_PLANS.join(", ")}.`;
+  else if (!integerIn(payment.months, 1, 12)) payment.error = "Los meses cubiertos van de 1 a 12.";
+  else if (!PAYMENT_STATUSES.includes(payment.status)) payment.error = "El estado debe ser pagado o pendiente.";
+  return payment;
+}
+
+// One payment from the form, or many from a CSV. Members are matched by id or
+// by e-mail, and only among the gym's active members.
+async function recordPayments(request, env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  const body = await readJson(request);
+  const rows = Array.isArray(body.rows) ? body.rows : [];
+  if (!rows.length || rows.length > MAX_PAYMENT_ROWS) return json({ error: `Envía entre 1 y ${MAX_PAYMENT_ROWS} pagos a la vez.` }, 400);
+  const payments = rows.map((row) => validatePayment(row && typeof row === "object" ? row : {}));
+
+  const members = new Map();
+  const emails = [...new Set(payments.filter((p) => !p.error && p.userId === null).map((p) => p.email))];
+  for (let i = 0; i < emails.length; i += 50) {
+    const chunk = emails.slice(i, i + 50);
+    const found = await env.SETTA_DB.prepare(
+      `SELECT u.id, u.email FROM users u
+       JOIN gym_members gm ON gm.user_id = u.id AND gm.gym_id = ? AND gm.status = 'active'
+       WHERE u.email IN (${chunk.map(() => "?").join(",")})`,
+    ).bind(gymId, ...chunk).all();
+    for (const row of found.results) members.set(`email:${row.email.toLowerCase()}`, row.id);
+  }
+  const ids = [...new Set(payments.filter((p) => !p.error && p.userId !== null).map((p) => p.userId))];
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const found = await env.SETTA_DB.prepare(
+      `SELECT user_id FROM gym_members WHERE gym_id = ? AND status = 'active' AND user_id IN (${chunk.map(() => "?").join(",")})`,
+    ).bind(gymId, ...chunk).all();
+    for (const row of found.results) members.set(`id:${row.user_id}`, row.user_id);
+  }
+
+  const statements = [];
+  const rejected = [];
+  payments.forEach((payment, index) => {
+    const memberId = payment.error ? null : members.get(payment.userId !== null ? `id:${payment.userId}` : `email:${payment.email}`);
+    if (!payment.error && !memberId) payment.error = "Esa persona no es socia activa de este gimnasio.";
+    if (payment.error) {
+      rejected.push({ row: index + 1, error: payment.error });
+      return;
+    }
+    statements.push(env.SETTA_DB.prepare(
+      `INSERT INTO gym_payments (gym_id, user_id, paid_on, amount_cents, plan, months_covered, status, created_by_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(gymId, memberId, payment.paidOn, payment.amountCents, payment.plan, payment.months, payment.status, userId));
+  });
+  for (let i = 0; i < statements.length; i += 100) await env.SETTA_DB.batch(statements.slice(i, i + 100));
+  const result = { saved: statements.length, rejectedCount: rejected.length, rejected: rejected.slice(0, 20) };
+  return statements.length ? json(result, 201) : json({ ...result, error: "No se guardó ningún pago. Revisa las filas con error." }, 400);
+}
+
+async function deletePayment(env, userId, gymId, paymentId) {
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  const result = await env.SETTA_DB.prepare("DELETE FROM gym_payments WHERE id = ? AND gym_id = ?").bind(paymentId, gymId).run();
+  if (!result.meta.changes) return json({ error: "Pago no encontrado." }, 404);
+  return json({ ok: true });
+}
+
+// The month's costs by category. An empty value removes that category.
+async function saveExpenses(request, env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  const body = await readJson(request);
+  const month = String(body.month || "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: "El mes debe ser AAAA-MM." }, 400);
+  const entries = body.items && typeof body.items === "object" ? Object.entries(body.items) : [];
+  if (!entries.length) return json({ error: "Escribe al menos un costo." }, 400);
+  const statements = [];
+  for (const [category, value] of entries) {
+    if (!EXPENSE_CATEGORIES.includes(category)) return json({ error: "Categoría de costo inválida." }, 400);
+    if (value === null || String(value).trim() === "") {
+      statements.push(env.SETTA_DB.prepare("DELETE FROM gym_expenses WHERE gym_id = ? AND month = ? AND category = ?").bind(gymId, month, category));
+      continue;
+    }
+    const cents = parseMoneyCents(value);
+    if (!integerIn(cents, 0, 1_000_000_000)) return json({ error: "Cada costo debe ser un monto entre 0 y 10000000, con punto o coma para los centavos." }, 400);
+    statements.push(env.SETTA_DB.prepare(
+      `INSERT INTO gym_expenses (gym_id, month, category, amount_cents, updated_by_user_id) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(gym_id, month, category) DO UPDATE SET
+         amount_cents = excluded.amount_cents, updated_by_user_id = excluded.updated_by_user_id, updated_at = CURRENT_TIMESTAMP`,
+    ).bind(gymId, month, category, cents, userId));
+  }
+  await env.SETTA_DB.batch(statements);
+  return json({ ok: true });
+}
+
+async function gymFinance(env, userId, gymId) {
+  const access = await gymAccess(env, userId, gymId, { roles: ["owner"] });
+  if (access instanceof Response) return access;
+  const { today, weekStart, weekEnd, riskDate } = gymCalendar();
+  const current = today.slice(0, 7);
+  const months = Array.from({ length: FINANCE_MONTHS }, (_, i) => monthShift(current, i - FINANCE_MONTHS + 1));
+  // One month before the window, so the first month's churn has a base.
+  const from = `${monthShift(months[0], -1)}-01`;
+  const db = env.SETTA_DB;
+
+  const [activity, joins, money, costs, roster, routines, recent] = await Promise.all([
+    // Members who trained each month, those with 8+ sessions, and how many of
+    // them trained again the next month. Only sessions while they were members.
+    db.prepare(
+      `WITH s AS (
+         SELECT w.user_id, substr(w.workout_date, 1, 7) AS ym, COUNT(*) AS n
+         FROM gym_members gm JOIN workouts w ON w.user_id = gm.user_id
+         WHERE gm.gym_id = ?1 AND gm.role = 'member' AND w.workout_date BETWEEN ?2 AND ?3
+           AND w.workout_date >= substr(gm.joined_at, 1, 10)
+           AND (gm.status = 'active' OR w.workout_date <= substr(gm.updated_at, 1, 10))
+         GROUP BY w.user_id, ym)
+       SELECT a.ym, COUNT(*) AS active, SUM(a.n >= 8) AS habit, COUNT(b.user_id) AS kept_next
+       FROM s a LEFT JOIN s b ON b.user_id = a.user_id AND b.ym = strftime('%Y-%m', a.ym || '-01', '+1 month')
+       GROUP BY a.ym`,
+    ).bind(gymId, from, today).all(),
+    // Members who joined each month, trained in their first week, and were still training 90 days later.
+    db.prepare(
+      `SELECT substr(gm.joined_at, 1, 7) AS ym, COUNT(*) AS joined,
+         SUM(EXISTS (SELECT 1 FROM workouts w WHERE w.user_id = gm.user_id
+           AND w.workout_date BETWEEN substr(gm.joined_at, 1, 10) AND date(gm.joined_at, '+7 days'))) AS activated,
+         SUM(EXISTS (SELECT 1 FROM workouts w WHERE w.user_id = gm.user_id
+           AND w.workout_date >= date(gm.joined_at, '+90 days')
+           AND (gm.status = 'active' OR w.workout_date <= substr(gm.updated_at, 1, 10)))) AS kept90
+       FROM gym_members gm
+       WHERE gm.gym_id = ?1 AND gm.role = 'member' AND gm.joined_at >= ?2
+       GROUP BY ym`,
+    ).bind(gymId, from).all(),
+    db.prepare(
+      `SELECT substr(paid_on, 1, 7) AS ym,
+         SUM(CASE WHEN status = 'pagado' THEN amount_cents ELSE 0 END) AS paid,
+         SUM(CASE WHEN status = 'pendiente' THEN amount_cents ELSE 0 END) AS pending,
+         COUNT(*) AS payments
+       FROM gym_payments WHERE gym_id = ?1 AND paid_on BETWEEN ?2 AND ?3 GROUP BY ym`,
+    ).bind(gymId, from, monthEnd(current)).all(),
+    db.prepare("SELECT month, category, amount_cents FROM gym_expenses WHERE gym_id = ?1 AND month BETWEEN ?2 AND ?3")
+      .bind(gymId, months[0], current).all(),
+    db.prepare(`SELECT COUNT(*) AS members, COALESCE(SUM(${AT_RISK}), 0) AS at_risk FROM (${GYM_ROSTER} AND gm.role = 'member')`)
+      .bind(gymId, today, weekStart, weekEnd, riskDate).first(),
+    db.prepare(
+      `SELECT COUNT(DISTINCT a.user_id) AS assigned FROM gym_routine_assignments a
+       JOIN gym_routines r ON r.id = a.routine_id AND r.gym_id = ?1
+       JOIN gym_members gm ON gm.gym_id = ?1 AND gm.user_id = a.user_id AND gm.status = 'active' AND gm.role = 'member'`,
+    ).bind(gymId).first(),
+    db.prepare(
+      `SELECT p.id, p.paid_on, p.amount_cents, p.plan, p.months_covered, p.status, u.display_name
+       FROM gym_payments p JOIN users u ON u.id = p.user_id
+       WHERE p.gym_id = ? ORDER BY p.paid_on DESC, p.id DESC LIMIT 20`,
+    ).bind(gymId).all(),
+  ]);
+
+  const byMonth = (rows) => new Map(rows.results.map((row) => [row.ym, row]));
+  const act = byMonth(activity);
+  const joined = byMonth(joins);
+  const paid = byMonth(money);
+  const expenseRows = costs.results.map((row) => ({ month: row.month, category: row.category, amount: row.amount_cents / 100 }));
+  const expenseTotal = new Map();
+  for (const row of expenseRows) expenseTotal.set(row.month, (expenseTotal.get(row.month) || 0) + row.amount);
+  const share = (part, whole) => (whole ? part / whole : null);
+
+  const series = months.map((month) => {
+    const a = act.get(month);
+    const previous = act.get(monthShift(month, -1));
+    const j = joined.get(month);
+    const p = paid.get(month);
+    const revenue = p ? p.paid / 100 : 0;
+    const expenses = expenseTotal.has(month) ? expenseTotal.get(month) : null;
+    const complete = month < current;
+    return {
+      month,
+      complete,
+      activeMembers: a?.active || 0,
+      habit: share(a?.habit || 0, a?.active || 0),
+      churn: complete && previous?.active ? 1 - previous.kept_next / previous.active : null,
+      churned: complete && previous ? previous.active - previous.kept_next : null,
+      newMembers: j?.joined || 0,
+      activation: monthEnd(month) <= today && j ? share(j.activated, j.joined) : null,
+      retention90: j && Date.parse(monthEnd(month)) + 90 * 86_400_000 <= Date.parse(today) ? share(j.kept90, j.joined) : null,
+      revenue,
+      pending: p ? p.pending / 100 : 0,
+      payments: p?.payments || 0,
+      collection: p && p.paid + p.pending ? p.paid / (p.paid + p.pending) : null,
+      expenses,
+      margin: expenses !== null && revenue ? (revenue - expenses) / revenue : null,
+      revenuePerMember: revenue && a?.active ? revenue / a.active : null,
+    };
+  });
+
+  // The scorecard reads the last complete month; 90-day retention, the last cohort old enough.
+  const reference = monthShift(current, -1);
+  const ref = series.find((row) => row.month === reference);
+  const prior = series.filter((row) => row.month < reference && row.revenuePerMember !== null).slice(-3);
+  const priorAverage = prior.length ? prior.reduce((sum, row) => sum + row.revenuePerMember, 0) / prior.length : null;
+  const cohort = [...series].reverse().find((row) => row.retention90 !== null);
+  const kpi = (id, perspective, name, value, unit, note, extra = {}) => {
+    const rule = FINANCE_TARGETS[id];
+    const target = extra.target !== undefined ? extra.target : rule.target;
+    const met = value === null || target === null ? null : rule.better === "higher" ? value >= target : value <= target;
+    return { id, perspective, name, value, unit, target, better: rule.better, met, basis: rule.basis, note, ...extra };
+  };
+  const kpis = [
+    kpi("collection", "Financiera", "Tasa de cobranza", ref?.collection ?? null, "pct", "Cuotas cobradas ÷ cuotas registradas (cobradas y pendientes) del mes."),
+    kpi("margin", "Financiera", "Margen operativo", ref?.margin ?? null, "pct", "(Ingresos cobrados − costos del mes) ÷ ingresos cobrados."),
+    kpi("revenuePerMember", "Financiera", "Ingreso por socio activo", ref?.revenuePerMember ?? null, "usd", "Ingresos cobrados del mes ÷ socios que entrenaron ese mes.", { target: priorAverage }),
+    kpi("churn", "Cliente", "Churn mensual", ref?.churn ?? null, "pct", "Socios que entrenaron el mes anterior y no volvieron a entrenar este mes ÷ socios activos del mes anterior."),
+    kpi("retention90", "Cliente", "Retención a 90 días", cohort?.retention90 ?? null, "pct", "Socios nuevos que siguen entrenando 90 días después de unirse.", { month: cohort?.month || null }),
+    kpi("activation", "Procesos internos", "Activación en la primera semana", ref?.activation ?? null, "pct", "Socios nuevos del mes que registran una sesión en sus primeros 7 días."),
+    kpi("atRisk", "Procesos internos", "Socios en riesgo", share(roster.at_risk, roster.members), "pct", `Socios con ${RISK_DAYS} días o más sin registrar ÷ socios actuales.`, { month: current }),
+    kpi("routines", "Aprendizaje y crecimiento", "Socios con rutina del equipo", share(routines.assigned, roster.members), "pct", "Socios actuales con al menos una rutina asignada por un entrenador ÷ socios actuales.", { month: current }),
+    kpi("habit", "Aprendizaje y crecimiento", "Socios con hábito de registro", ref?.habit ?? null, "pct", "Socios activos del mes con 8 o más sesiones registradas en SETTA ÷ socios activos."),
+  ];
+
+  return json({
+    today,
+    referenceMonth: reference,
+    months: series,
+    kpis,
+    expenses: expenseRows,
+    expenseCategories: EXPENSE_CATEGORIES,
+    plans: PAYMENT_PLANS,
+    recentPayments: recent.results.map((row) => ({
+      id: row.id, paidOn: row.paid_on, amount: row.amount_cents / 100, plan: row.plan,
+      months: row.months_covered, status: row.status, displayName: row.display_name,
+    })),
   });
 }
 

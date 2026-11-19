@@ -266,7 +266,33 @@ try {
   expect("un color oscuro se aclara para leerse", /Aclaramos/.test(brand.adjusted || ""), brand.adjusted);
   expect("al guardar, los tokens de acento siguen a la marca", /Marca guardada/.test(branded.toast) && branded.accent === "#3fa7ff" && branded.soft === "rgba(63, 167, 255, .1)" && branded.nav.includes("rgb(63, 167, 255)"), `${branded.accent} · ${branded.soft}`);
 
-  // 6. The member runs the routine with the regular editor and the Coach.
+  // 6. Finances: the scorecard, then a payment recorded from the form.
+  const finance = JSON.parse(await evaluate(`
+    window.scrollTo(0, 0);
+    document.querySelector("[data-action=gym-view][data-view=finance]").click();
+    await sleep(1500);
+    const out = { kpis: document.querySelectorAll(".kpi-row").length, noData: [...document.querySelectorAll(".kpi-status.is-none")].length, notice: text(".view-shell .notice") || text("main .notice"), churn: text(".churn-card h2") };
+    const type = (element, value) => { element.focus(); element.value = value; element.dispatchEvent(new Event("input", { bubbles: true })); };
+    type(document.querySelector("[data-pay=query]"), "Mateo");
+    await sleep(1200);
+    document.querySelector("[data-action=pay-pick]")?.click();
+    await sleep(200);
+    type(document.querySelector("[data-pay=amount]"), "32,50");
+    await sleep(200);
+    out.enabled = !document.querySelector("[data-action=pay-save]").disabled;
+    document.querySelector("[data-action=pay-save]").click();
+    await sleep(1800);
+    out.toast = text("#toast");
+    out.row = text(".payment-row");
+    out.fatal = document.body.innerText.includes("Necesitamos recargar");
+    return JSON.stringify(out);
+  `));
+  await shot("11-finanzas");
+  expect("Finanzas muestra los 9 indicadores del scorecard", finance.kpis === 9, finance.kpis);
+  expect("sin pagos, la perspectiva financiera dice Sin datos", finance.noData >= 3, finance.noData);
+  expect("registrar un pago desde el formulario", finance.enabled && /guardado/.test(finance.toast) && /32,50/.test(finance.row || ""), `${finance.toast} · ${finance.row}`);
+
+  // 7. The member runs the routine with the regular editor and the Coach.
   await evaluate(`await fetch("/api/auth/logout", { method: "POST" }); await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ email: member.email, password: member.password })}) });`);
   await go(APP);
   const run = JSON.parse(await evaluate(`

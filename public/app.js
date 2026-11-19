@@ -72,6 +72,11 @@ const state = {
   gymPanel: { key: null, data: null, loading: false, error: false, loadedAt: 0 },
   gymFilter: "risk",
   gymRoutines: { key: null, items: [], loading: false, error: false },
+  // The owner's finance view: the scorecard, churn, payments and costs.
+  gymView: "panel",
+  finance: { key: null, data: null, loading: false, error: false, loadedAt: 0 },
+  payDraft: null,
+  expenseDraft: null,
   brandDraft: null,
   // The routine template being edited in the gym tab, and its open suggestions.
   routineDraft: null,
@@ -84,6 +89,7 @@ const state = {
   gymMemberId: null,
   gymRoleDraft: null,
   gymLeaveId: null,
+  paymentDeleteId: null,
   authMode: "login",
   modal: null,
   tutorialStep: 0,
@@ -1484,6 +1490,9 @@ function selectGym(id) {
   state.gymRoutines = emptyRoutines();
   state.routineDraft = null;
   state.gymPanel = emptyPanel();
+  state.finance = emptyPanel();
+  state.payDraft = null;
+  state.expenseDraft = null;
   try { localStorage.setItem(gymStorageKey(), String(id)); } catch {}
 }
 
@@ -1651,9 +1660,14 @@ function renderGym() {
   const panel = state.gymPanel.key === gym.id ? state.gymPanel.data : null;
   // A gym nobody has joined yet starts with its invite.
   const empty = panel && !panel.summary.members;
-  return `
-    <div class="page-head"><div><p class="section-label">GIMNASIO · ${ROLE_LABELS[gym.role].toUpperCase()}</p><h1 class="page-title">${escapeHtml(gym.name)}</h1><p class="muted">Quién entrena, quién se está alejando y qué récords hubo esta semana.</p></div></div>
+  const finance = gym.role === "owner" && state.gymView === "finance";
+  const views = gym.role === "owner" ? `<div class="routine-switcher gym-view-switcher" role="tablist" aria-label="Sección del gimnasio">${[["panel", "Panel"], ["finance", "Finanzas"]].map(([value, label]) => `<button role="tab" aria-selected="${state.gymView === value}" class="${state.gymView === value ? "active" : ""}" data-action="gym-view" data-view="${value}">${label}</button>`).join("")}</div>` : "";
+  const head = `
+    <div class="page-head"><div><p class="section-label">GIMNASIO · ${ROLE_LABELS[gym.role].toUpperCase()}</p><h1 class="page-title">${escapeHtml(gym.name)}</h1><p class="muted">${finance ? "Balanced Scorecard, churn, ingresos y costos del gimnasio." : "Quién entrena, quién se está alejando y qué récords hubo esta semana."}</p></div></div>
     ${staffGyms.length > 1 ? `<div class="routine-switcher gym-switcher" role="tablist" aria-label="Elegir gimnasio">${staffGyms.map((item) => `<button role="tab" aria-selected="${item.id === gym.id}" class="${item.id === gym.id ? "active" : ""}" data-action="gym-select" data-gym-id="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div>` : ""}
+    ${views}`;
+  if (finance) return head + renderFinance(gym);
+  return `${head}
     ${empty ? renderInviteCard(gym) : ""}
     ${renderGymStats(panel)}
     ${renderMembersCard(gym)}
@@ -1753,6 +1767,294 @@ function renderMembersCard(gym) {
     ${list.error ? `<div class="notice warning list-status">No se pudo cargar la lista. <button class="inline-link" data-action="gym-members-retry">Reintentar</button></div>` : ""}
     ${list.items.length && list.nextOffset !== null ? `<button class="btn ghost full" data-action="gym-members-more" ${list.loading ? "disabled" : ""}>${list.loading ? "Cargando…" : "Cargar más"}</button>` : ""}
   </section>`;
+}
+
+// ---------------------------------------------------------------- finances
+// The owner records what each member paid and the month's costs; the scorecard
+// reads them with what SETTA already knows. A figure without data says what to
+// record instead of showing an estimate.
+const PERSPECTIVES = [
+  ["Financiera", "¿El gimnasio cobra lo que vende y gana dinero?"],
+  ["Cliente", "¿Los socios se quedan?"],
+  ["Procesos internos", "¿Los socios nuevos arrancan bien y nadie se queda atrás?"],
+  ["Aprendizaje y crecimiento", "¿El equipo y SETTA ayudan a entrenar con constancia?"],
+];
+const EXPENSE_LABELS = { arriendo: "Arriendo", nomina: "Nómina", servicios: "Servicios básicos", mantenimiento: "Mantenimiento", marketing: "Marketing", otros: "Otros" };
+const PLAN_LABELS = { mensual: "Mensual", trimestral: "Trimestral", semestral: "Semestral", anual: "Anual", otro: "Otro" };
+const MONTH_NAMES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+function money(value, digits = 0) {
+  return new Intl.NumberFormat("es-EC", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(Number(value || 0));
+}
+
+function percent(value) {
+  return new Intl.NumberFormat("es-EC", { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+}
+
+function monthLabel(month) {
+  return `${MONTH_NAMES[Number(month.slice(5, 7)) - 1]} ${month.slice(2, 4)}`;
+}
+
+function emptyPayDraft() {
+  return { query: "", results: [], member: null, paidOn: today(), amount: "", plan: "mensual", months: "1", status: "pagado", saving: false };
+}
+
+async function loadFinance() {
+  const gym = activeGym();
+  if (gym?.role !== "owner" || state.finance.loading) return;
+  const key = gym.id;
+  state.finance = { ...emptyPanel(), key, loading: true };
+  try {
+    const data = await api(`/api/gyms/${gym.id}/finance`);
+    if (state.finance.key !== key) return;
+    state.finance = { key, data, loading: false, error: false, loadedAt: Date.now() };
+    if (!state.expenseDraft || state.expenseDraft.gymId !== key) fillExpenseDraft(data.referenceMonth);
+  } catch {
+    if (state.finance.key === key) state.finance = { ...state.finance, loading: false, error: true };
+  }
+  render();
+}
+
+function fillExpenseDraft(month) {
+  const data = state.finance.data;
+  const values = {};
+  for (const row of data?.expenses || []) if (row.month === month) values[row.category] = String(row.amount);
+  state.expenseDraft = { gymId: activeGym().id, month, values };
+}
+
+function renderFinance(gym) {
+  if (state.finance.key !== gym.id && !state.finance.loading) queueMicrotask(loadFinance);
+  if (!state.payDraft) state.payDraft = emptyPayDraft();
+  const data = state.finance.key === gym.id ? state.finance.data : null;
+  if (state.finance.error) return `<section class="card"><div class="notice warning">No se pudieron cargar las finanzas. <button class="inline-link" data-action="finance-retry">Reintentar</button></div></section>`;
+  if (!data) return '<section class="card"><p class="muted list-status">Cargando…</p></section>';
+  const noMoney = !data.months.some((row) => row.payments);
+  return `
+    ${noMoney ? `<div class="notice">Aún no hay pagos registrados. Registra los pagos de tus socios abajo, uno por uno o con un archivo CSV, para ver la perspectiva financiera. Lo demás ya sale de lo que tus socios registran en SETTA.</div>` : ""}
+    ${renderScorecard(data)}
+    ${renderChurnCard(data)}
+    ${renderMoneyCard(data)}
+    ${renderPaymentCard(data)}
+    ${renderExpenseCard(data)}
+    ${renderRecentPayments(data)}`;
+}
+
+function kpiValue(kpi, value = kpi.value) {
+  if (value === null || value === undefined) return "—";
+  return kpi.unit === "usd" ? money(value, 2) : percent(value);
+}
+
+function renderScorecard(data) {
+  const met = data.kpis.filter((kpi) => kpi.met === true).length;
+  const measured = data.kpis.filter((kpi) => kpi.met !== null).length;
+  const groups = PERSPECTIVES.map(([name, question]) => {
+    const rows = data.kpis.filter((kpi) => kpi.perspective === name).map((kpi) => {
+      const status = kpi.met === null ? ["none", "Sin datos"] : kpi.met ? ["ok", "En meta"] : ["bad", "Bajo meta"];
+      const target = kpi.target === null ? "—" : `${kpi.better === "higher" ? "≥" : "≤"} ${kpiValue(kpi, kpi.target)}`;
+      const period = kpi.month ? (kpi.month === data.today.slice(0, 7) ? "hoy" : `altas de ${monthLabel(kpi.month)}`) : monthLabel(data.referenceMonth);
+      return `<article class="kpi-row" data-key="kpi:${kpi.id}">
+        <div class="kpi-main"><strong>${escapeHtml(kpi.name)}</strong><small>${escapeHtml(kpi.note)}</small><small class="kpi-basis">Meta: ${escapeHtml(kpi.basis)}</small></div>
+        <div class="kpi-num"><small>${escapeHtml(period)}</small><strong>${kpiValue(kpi)}</strong></div>
+        <div class="kpi-num"><small>META</small><span>${target}</span></div>
+        <span class="kpi-status is-${status[0]}">${status[1]}</span>
+      </article>`;
+    }).join("");
+    return `<div class="kpi-group"><p class="section-label">${name.toUpperCase()}</p><p class="kpi-question">${question}</p>${rows}</div>`;
+  }).join("");
+  return `<section class="card scorecard-card">
+    <p class="section-label">BALANCED SCORECARD · ${monthLabel(data.referenceMonth).toUpperCase()}</p>
+    <h2>${measured ? `${met} de ${measured} indicadores en meta` : "Indicadores del gimnasio"}</h2>
+    <p class="muted">Se lee de abajo hacia arriba: un equipo que acompaña y socios con hábito hacen que los nuevos arranquen bien, eso sostiene la retención y la retención, los ingresos. Se mide el último mes completo.</p>
+    <div class="kpi-groups">${groups}</div>
+  </section>`;
+}
+
+function renderChurnCard(data) {
+  const rows = data.months.filter((row) => row.churn !== null);
+  const last = rows[rows.length - 1];
+  const target = data.kpis.find((kpi) => kpi.id === "churn").target;
+  const top = Math.max(target * 1.5, ...rows.map((row) => row.churn));
+  const width = 320;
+  const height = 120;
+  const step = rows.length ? width / rows.length : width;
+  const y = (value) => height - (value / top) * (height - 16);
+  const bars = rows.map((row, index) => `<rect class="${row.churn > target ? "bar-bad" : "bar-ok"}" x="${(index * step + step * 0.18).toFixed(1)}" width="${(step * 0.64).toFixed(1)}" y="${y(row.churn).toFixed(1)}" height="${(height - y(row.churn)).toFixed(1)}" rx="3"><title>${monthLabel(row.month)}: ${percent(row.churn)} (${formatNumber(row.churned)} socios)</title></rect>`).join("");
+  const labels = rows.map((row, index) => `<span>${MONTH_NAMES[Number(row.month.slice(5, 7)) - 1]}</span>`).join("");
+  return `<section class="card churn-card">
+    <p class="section-label">CHURN</p>
+    <h2>${last ? `${percent(last.churn)} en ${monthLabel(last.month)}` : "Churn mensual"}</h2>
+    <p class="muted">${last ? `${formatNumber(last.churned)} socios que entrenaron en ${monthLabel(monthShiftLocal(last.month, -1))} no volvieron a entrenar en ${monthLabel(last.month)}. ` : ""}La línea es la meta de ${percent(target)}.</p>
+    ${rows.length ? `<div class="churn-chart"><svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Churn de los últimos meses">${bars}<line class="target-line" x1="0" x2="${width}" y1="${y(target).toFixed(1)}" y2="${y(target).toFixed(1)}" /></svg><div class="churn-labels" data-style="--bars:${rows.length}">${labels}</div></div>` : emptyState("El churn aparece cuando haya dos meses con sesiones registradas.")}
+    <button class="btn ghost full" data-action="finance-risk">${icon("users")}Ver socios en riesgo</button>
+  </section>`;
+}
+
+function monthShiftLocal(month, delta) {
+  const [year, number] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, number - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+
+function renderMoneyCard(data) {
+  const rows = data.months.slice(-6).reverse();
+  return `<section class="card money-card">
+    <p class="section-label">INGRESOS Y COSTOS</p><h2>Últimos 6 meses</h2>
+    <div class="money-table" role="table" aria-label="Ingresos y costos por mes">
+      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span><span role="columnheader">Cobrado</span><span role="columnheader">Pendiente</span><span role="columnheader">Costos</span><span role="columnheader">Margen</span></div>
+      ${rows.map((row) => `<div class="money-row" role="row"><span role="cell">${monthLabel(row.month)}${row.complete ? "" : " (en curso)"}</span><span role="cell">${row.payments ? money(row.revenue) : "—"}</span><span role="cell">${row.pending ? money(row.pending) : "—"}</span><span role="cell">${row.expenses === null ? "—" : money(row.expenses)}</span><span role="cell">${row.margin === null ? "—" : percent(row.margin)}</span></div>`).join("")}
+    </div>
+    <p class="chart-note">Cobrado: pagos registrados como pagados en el mes. Margen: solo si registraste los costos de ese mes.</p>
+  </section>`;
+}
+
+function renderPaymentCard(data) {
+  const draft = state.payDraft;
+  const results = draft.member ? "" : draft.results.map((member) => `<button type="button" class="list-item pay-result" data-action="pay-pick" data-user-id="${member.userId}" data-name="${escapeHtml(member.displayName)}"><strong>${escapeHtml(member.displayName)}</strong></button>`).join("");
+  return `<section class="card payment-card">
+    <p class="section-label">PAGOS</p><h2>Registrar un pago</h2>
+    <div class="form-grid">
+      <label class="field">Socio${draft.member ? `<span class="picked">${escapeHtml(draft.member.displayName)} <button type="button" class="inline-link" data-action="pay-unpick">Cambiar</button></span>` : `<input data-pay="query" value="${escapeHtml(draft.query)}" placeholder="Busca por nombre" autocomplete="off" />`}</label>
+      ${results ? `<div class="list pay-results">${results}</div>` : ""}
+      <div class="form-row">
+        <label class="field">Fecha<input type="date" data-pay="paidOn" value="${escapeHtml(draft.paidOn)}" /></label>
+        <label class="field">Monto (US$)<input data-pay="amount" inputmode="decimal" value="${escapeHtml(draft.amount)}" placeholder="32,00" /></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Plan<select data-pay="plan">${data.plans.map((plan) => `<option value="${plan}" ${draft.plan === plan ? "selected" : ""}>${PLAN_LABELS[plan]}</option>`).join("")}</select></label>
+        <label class="field">Meses que cubre<input data-pay="months" inputmode="numeric" value="${escapeHtml(draft.months)}" /></label>
+        <label class="field">Estado<select data-pay="status"><option value="pagado" ${draft.status === "pagado" ? "selected" : ""}>Pagado</option><option value="pendiente" ${draft.status === "pendiente" ? "selected" : ""}>Pendiente</option></select></label>
+      </div>
+    </div>
+    <button class="btn full" data-action="pay-save" ${draft.member && draft.amount && !draft.saving ? "" : "disabled"}>${draft.saving ? "Guardando…" : "Guardar pago"}</button>
+    <div class="import-box">
+      <p class="section-label">IMPORTAR DESDE TU SISTEMA DE COBRO</p>
+      <p class="muted">Un archivo CSV con las columnas <code>correo, fecha, monto, plan, meses, estado</code>. El correo es el de la cuenta de SETTA del socio; la fecha va como AAAA-MM-DD.</p>
+      <label class="btn secondary file-btn">${icon("plus")}Elegir archivo CSV<input type="file" accept=".csv,text/csv" data-pay-file /></label>
+    </div>
+  </section>`;
+}
+
+function renderExpenseCard(data) {
+  const draft = state.expenseDraft;
+  return `<section class="card expense-card">
+    <p class="section-label">COSTOS</p><h2>Costos del mes</h2>
+    <p class="muted">Escribe lo que pagaste en el mes. Con esto se calcula el margen; deja vacío lo que no aplique.</p>
+    <div class="form-grid">
+      <label class="field">Mes<input type="month" data-expense="month" value="${escapeHtml(draft.month)}" max="${data.today.slice(0, 7)}" /></label>
+      <div class="expense-grid">${data.expenseCategories.map((category) => `<label class="field">${EXPENSE_LABELS[category]}<input data-expense="${category}" inputmode="decimal" value="${escapeHtml(draft.values[category] ?? "")}" placeholder="0,00" /></label>`).join("")}</div>
+    </div>
+    <button class="btn full" data-action="expense-save">Guardar costos de ${monthLabel(draft.month)}</button>
+  </section>`;
+}
+
+function renderRecentPayments(data) {
+  const rows = data.recentPayments.map((payment) => `<article class="list-item payment-row" data-key="payment:${payment.id}" data-exit="collapse"><div><strong>${escapeHtml(payment.displayName)}</strong><small>${formatDate(payment.paidOn)} · ${PLAN_LABELS[payment.plan]} · ${payment.months} ${payment.months === 1 ? "mes" : "meses"}</small></div><div class="row-actions"><div class="record-value"><strong>${money(payment.amount, 2)}</strong><small class="${payment.status === "pendiente" ? "is-pending" : ""}">${payment.status === "pendiente" ? "Pendiente" : "Pagado"}</small></div><button class="btn ghost icon-btn" data-action="payment-delete" data-payment-id="${payment.id}" aria-label="Borrar pago de ${escapeHtml(payment.displayName)}">${icon("trash")}</button></div></article>`).join("");
+  return `<section class="card">
+    <p class="section-label">ÚLTIMOS PAGOS</p><h2>Registrados</h2>
+    <div class="list">${rows || emptyState("Aún no registraste pagos.")}</div>
+  </section>`;
+}
+
+async function searchPayMember(value) {
+  const draft = state.payDraft;
+  draft.query = value;
+  const query = value.trim();
+  if (query.length < 2) { draft.results = []; render(); return; }
+  try {
+    const data = await api(`/api/gyms/${activeGym().id}/members?q=${encodeURIComponent(query)}&limit=8`);
+    if (state.payDraft === draft && draft.query === value) { draft.results = data.members; render(); }
+  } catch {
+    // A failed search leaves the previous suggestions.
+  }
+}
+
+function reloadFinance() {
+  state.finance = emptyPanel();
+  render();
+}
+
+async function savePayment() {
+  const draft = state.payDraft;
+  if (!draft.member) return toast("Elige al socio.", "error");
+  draft.saving = true;
+  render();
+  try {
+    await api(`/api/gyms/${activeGym().id}/payments`, { method: "POST", body: JSON.stringify({ rows: [{ userId: draft.member.userId, paidOn: draft.paidOn, amount: draft.amount, plan: draft.plan, months: draft.months, status: draft.status }] }) });
+    state.payDraft = { ...emptyPayDraft(), paidOn: draft.paidOn, plan: draft.plan, months: draft.months };
+    toast(`Pago de ${draft.member.displayName} guardado.`);
+    reloadFinance();
+  } catch (error) {
+    draft.saving = false;
+    toast(error.data?.rejected?.[0]?.error || error.message, "error");
+    render();
+  }
+}
+
+// CSV from the gym's billing system: comma or semicolon, quotes allowed.
+function parseCsv(text) {
+  const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter((line) => line.trim());
+  if (!lines.length) return [];
+  const separator = (lines[0].match(/;/g) || []).length > (lines[0].match(/,/g) || []).length ? ";" : ",";
+  const split = (line) => {
+    const cells = [];
+    let cell = "";
+    let quoted = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const char = line[i];
+      if (char === '"' && quoted && line[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (char === '"') quoted = !quoted;
+      else if (char === separator && !quoted) { cells.push(cell.trim()); cell = ""; }
+      else cell += char;
+    }
+    cells.push(cell.trim());
+    return cells;
+  };
+  const NAMES = { correo: "email", email: "email", fecha: "paidOn", date: "paidOn", monto: "amount", amount: "amount", valor: "amount", plan: "plan", meses: "months", months: "months", estado: "status", status: "status" };
+  const header = split(lines[0]).map((name) => NAMES[name.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")] || null);
+  return lines.slice(1).map((line) => {
+    const row = {};
+    split(line).forEach((value, index) => { if (header[index]) row[header[index]] = value; });
+    return row;
+  });
+}
+
+async function importPayments(file) {
+  if (!file) return;
+  if (file.size > 2_000_000) return toast("El archivo pesa más de 2 MB. Divídelo en partes.", "error");
+  const rows = parseCsv(await file.text());
+  if (!rows.length) return toast("El archivo no tiene filas.", "error");
+  if (rows.length > 2000) return toast("Importa hasta 2000 pagos por archivo.", "error");
+  try {
+    const result = await api(`/api/gyms/${activeGym().id}/payments`, { method: "POST", body: JSON.stringify({ rows }) });
+    const first = result.rejected[0];
+    toast(result.rejectedCount ? `Se guardaron ${result.saved} pagos. ${result.rejectedCount} filas con error; la primera es la ${first.row}: ${first.error}` : `Se guardaron ${result.saved} pagos.`, result.rejectedCount ? "error" : "success");
+    reloadFinance();
+  } catch (error) {
+    const first = error.data?.rejected?.[0];
+    toast(first ? `${error.message} Fila ${first.row}: ${first.error}` : error.message, "error");
+  }
+}
+
+async function saveExpensesForm() {
+  const draft = state.expenseDraft;
+  const items = Object.fromEntries(state.finance.data.expenseCategories.map((category) => [category, draft.values[category] ?? ""]));
+  try {
+    await api(`/api/gyms/${activeGym().id}/expenses`, { method: "PUT", body: JSON.stringify({ month: draft.month, items }) });
+    toast(`Costos de ${monthLabel(draft.month)} guardados.`);
+    state.expenseDraft = { ...draft };
+    reloadFinance();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function deletePaymentRow(id) {
+  try {
+    await api(`/api/gyms/${activeGym().id}/payments/${id}`, { method: "DELETE" });
+    toast("Pago borrado.");
+    reloadFinance();
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 async function loadGymRoutines() {
@@ -2560,6 +2862,12 @@ function installEvents() {
       }
     } else if (data.assign) {
       searchAssignMembers(element.value);
+    } else if (data.pay) {
+      if (data.pay === "query") searchPayMember(element.value);
+      else { state.payDraft[data.pay] = element.value; render(); }
+    } else if (data.expense) {
+      if (data.expense === "month") { if (/^\d{4}-\d{2}$/.test(element.value)) { fillExpenseDraft(element.value); render(); } }
+      else state.expenseDraft.values[data.expense] = element.value;
     } else if (data.profile) {
       state.profileDraft[data.profile] = element.value;
       if (data.profile === "rirFamiliarity") render();
@@ -2589,6 +2897,11 @@ function installEvents() {
       state.train.readiness[data.readiness] = element.value;
       if (data.readiness === "issueType") render();
     }
+  });
+  app.addEventListener("change", (event) => {
+    if (!event.target.hasAttribute("data-pay-file")) return;
+    importPayments(event.target.files?.[0]);
+    event.target.value = "";
   });
   app.addEventListener("submit", (event) => {
     if (event.target.id === "auth-form") handleAuth(event);
@@ -2652,6 +2965,19 @@ function handleAction(element) {
   if (action === "gym-share-link") shareInviteLink();
   if (action === "gym-select") { selectGym(Number(element.dataset.gymId)); render(); }
   if (action === "gym-filter") { state.gymFilter = element.dataset.filter; state.gymMembers = emptyMembers(); render(); }
+  if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }
+  if (action === "finance-retry") reloadFinance();
+  if (action === "finance-risk") { state.gymView = "panel"; state.gymFilter = "risk"; state.gymMembers = emptyMembers(); render(); }
+  if (action === "pay-pick") { Object.assign(state.payDraft, { member: { userId: Number(element.dataset.userId), displayName: element.dataset.name }, results: [] }); render(); }
+  if (action === "pay-unpick") { Object.assign(state.payDraft, { member: null, query: "", results: [] }); render(); }
+  if (action === "pay-save") savePayment();
+  if (action === "expense-save") saveExpensesForm();
+  if (action === "payment-delete") {
+    const id = Number(element.dataset.paymentId);
+    // The first tap arms the button; the second one deletes.
+    if (state.paymentDeleteId === id) { state.paymentDeleteId = null; deletePaymentRow(id); }
+    else { state.paymentDeleteId = id; toast("Toca otra vez la papelera para borrar el pago."); }
+  }
   if (action === "gym-members-more") loadGymMembers(true);
   if (action === "gym-members-retry") { state.gymMembers = emptyMembers(); render(); }
   if (action === "gym-panel-retry") { state.gymPanel = emptyPanel(); render(); }

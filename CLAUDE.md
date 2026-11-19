@@ -46,13 +46,14 @@ node scripts/checks/rest-timer.mjs       # temporizador de descanso
 node scripts/checks/units.mjs            # kilos y libras
 node scripts/checks/rate-limit.mjs       # límite de intentos (solo API)
 node scripts/checks/password-reset.mjs   # recuperación de contraseña: API, correo y pantallas
+node scripts/checks/finance.mjs          # finanzas del dueño: pagos, CSV, costos, scorecard y churn (solo API)
 ```
 
 Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. `SETTA_SCREENSHOTS=<carpeta>` hace que `gym-ui.mjs` y `password-reset.mjs` guarden una captura de cada pantalla. `password-reset.mjs` levanta en el puerto 8789 un servidor que hace de proveedor de correo y lee el enlace del propio correo. Al añadir un flujo, añade o amplía su comprobación. Para probar la API a mano, usa `curl` con un cookie jar: registro → `/api/auth/me` → perfil → workouts.
 
 ## Reglas técnicas
 
-- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0010` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
+- Migraciones: nunca edites una migración ya aplicada. Crea un archivo nuevo `migrations/000N_descripcion.sql`; el siguiente número libre es `0011` (no existe `0002` y no hay que reutilizarlo). Las validaciones de `validateProfile` y `validateWorkout` deben coincidir con los `CHECK` del SQL.
 - API: el JSON va en camelCase y la base en snake_case; la conversión está en `serialize*`. Toda consulta filtra por `user_id`, y para editar o borrar se usa `WHERE id = ? AND user_id = ?`.
 - Gimnasios: la única excepción a filtrar por `user_id`. Toda ruta que lee datos de otra cuenta pasa antes por `gymAccess()` en `src/worker.js`: quien llama debe ser miembro activo del gimnasio con un rol permitido, y cada cuenta afectada, miembro activo del mismo gimnasio. Lo de un gimnasio se edita con `WHERE id = ? AND gym_id = ?`. El dueño y los entrenadores solo reciben agregados (última sesión, días de la semana, meta, récords), nunca sesiones, series, notas ni molestias; un socio nunca ve a otro socio. `RISK_DAYS` está en `src/worker.js` y en `public/app.js` y deben coincidir. Si añades una ruta de gimnasio, amplía `scripts/checks/gym-isolation.mjs`.
 - Idempotencia: `POST /api/workouts` usa `saveToken`, con `UNIQUE(user_id, save_token)`. La transferencia desde Sites usa `sites-transfer-<sourceId>`.
@@ -69,12 +70,14 @@ Crean cuentas `local-…@example.test` en la D1 local, nunca en producción. `SE
 - Pesos: la base guarda kilos. Con `weight_unit = 'lb'` en el perfil, `app.js` convierte al escribir y al mostrar (`fromKg`, `toKg`, `formatWeight`); cada sesión en curso lleva su unidad en `train.unit`. `coachPlan()` recibe kilos y devuelve la unidad pedida.
 - Límite de intentos: `RATE_LIMITS` en `src/worker.js` (tabla `rate_limits`). Una ruta nueva que valide un secreto o un código usa `rateSubjects()`, `rateLimited()` y `countAttempt()`, y se amplía `scripts/checks/rate-limit.mjs`. La tabla nombra sus reglas en un `CHECK`, así que una regla nueva pide una migración que la reconstruya (como la `0009`).
 - Correo y recuperación de contraseña: el correo sale por la API de Resend con dos secretos del Worker, `RESEND_API_KEY` y `MAIL_FROM` (`sendMail()` en `src/worker.js`). Sin ellos `/api/auth/me` responde `passwordRecovery: false` y la app no muestra «¿Olvidaste tu contraseña?». `MAIL_API_URL` solo existe para que `npm run dev` apunte a un servidor de pruebas; no se define en producción. El enlace lleva un token de un solo uso y 60 minutos, del que la base guarda el SHA-256 (`password_resets`); cambiar la contraseña cierra todas las sesiones. Nunca registres el token ni el enlace en los logs.
+- Finanzas del gimnasio: solo el dueño (`gymAccess` con `roles: ["owner"]`) lee o escribe `gym_payments` y `gym_expenses` (migración `0010`). `gymFinance()` en `src/worker.js` arma el Balanced Scorecard y el churn con lo que la app registra: pagos que carga el dueño, sesiones, altas y rutinas asignadas. No hay estimaciones: un indicador sin datos llega como `null` y la pantalla dice qué registrar. Las metas son fijas y viven en `FINANCE_TARGETS`, cada una con su `basis` (de dónde sale), que la pantalla muestra. El churn del mes es la parte de los socios que entrenaron el mes anterior y no volvieron a entrenar; solo cuentan sesiones mientras eran socios. Si cambias un indicador o una meta, amplía `scripts/checks/finance.mjs`.
 - Fechas: lo que se compara con `CURRENT_TIMESTAMP` se guarda con `sqliteTimestamp()`, no con `toISOString()`.
 - No tocar `recovery/sites-production/`.
 - Commits: en inglés con prefijo convencional (`feat:`, `fix:`, `ci:`, `docs:`).
 
 ## Pendientes técnicos
 
+- La vista Finanzas del dueño (scorecard, churn, pagos y costos) y el token `--color-success` no están en Figma; súmalos a «Pantallas» y «Fundamentos» cuando el conector tenga llamadas.
 - La CSP todavía permite atributos `style` en línea (`style-src-attr 'unsafe-inline'`), aunque las plantillas de `public/app.js` ya no los usan desde el rediseño del 4 oct 2026. Falta retirar `'unsafe-inline'` en `secureAssetResponse()` y comprobarlo en un iPhone.
 - El rediseño (motor de render, hojas inferiores, tokens) se verificó en Chromium con viewport de teléfono, no en Safari ni en la PWA instalada.
 - La recuperación de contraseña está en el código pero apagada en producción hasta que existan los secretos `RESEND_API_KEY` y `MAIL_FROM`, lo que exige un dominio propio verificado en Resend. Nunca se ha enviado un correo real: solo se probó contra el servidor de pruebas local.
