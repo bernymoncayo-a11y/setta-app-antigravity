@@ -70,9 +70,15 @@ async function handleApi(request, env, url, ctx) {
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
     const passwordRecovery = mailConfigured(env);
     if (user instanceof Response) return json({ ...(await user.json()), passwordRecovery }, user.status);
-    return json({ user: publicUser(user), passwordRecovery });
+    return json({ user: { ...publicUser(user), isAdmin: isSettaAdmin(env, user) }, passwordRecovery });
   }
   if (user instanceof Response) return user;
+
+  if (url.pathname.startsWith("/api/admin/")) {
+    if (!isSettaAdmin(env, user)) return json({ error: "Solo el equipo de SETTA puede ver esto." }, 403);
+    const response = await handleAdmin(request, env, url, user);
+    if (response) return response;
+  }
 
   if (request.method === "POST" && url.pathname === "/api/migrations/sites/claim") {
     return claimSitesMigration(request, env, user);
@@ -1634,6 +1640,383 @@ async function gymFinance(env, userId, gymId) {
       id: row.id, paidOn: row.paid_on, amount: row.amount_cents / 100, plan: row.plan,
       months: row.months_covered, status: row.status, displayName: row.display_name,
     })),
+  });
+}
+
+// SETTA administration: SETTA's own business, for the people in the
+// SETTA_ADMIN_EMAILS secret (comma separated). They see every gym that uses
+// SETTA, what each one pays SETTA, SETTA's costs and SETTA's scorecard; of a
+// gym's members they only ever get counts, never names or sessions.
+// Price approved for year 1: a one-time license and a monthly maintenance fee
+// by the number of users the gym declares.
+const SETTA_TIERS = [
+  { upTo: 6000, license: 800, fee: 150 },
+  { upTo: 9000, license: 1150, fee: 200 },
+  { upTo: Infinity, license: 1500, fee: 250 },
+];
+const CONTRACT_STATUSES = ["piloto", "activo", "cancelado"];
+const SETTA_COST_CATEGORIES = ["nomina", "infraestructura", "herramientas", "marketing", "otros"];
+// Fixed targets of SETTA's scorecard, each with where it comes from.
+const SETTA_TARGETS = {
+  coverage: { target: 1, better: "higher", basis: "Punto de equilibrio: el ingreso recurrente del mes cubre los costos del mes." },
+  collection: { target: 0.95, better: "higher", basis: "Estándar de SETTA: menos de 1 de cada 20 cobros sin pagar." },
+  churn: { target: 0.03, better: "lower", basis: "Las empresas SaaS que venden a pymes pierden entre 3 % y 7 % de clientes al mes (Vena, Vitally); la meta es el extremo bajo." },
+  conversion: { target: 0.5, better: "higher", basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar (la hoja de ruta pide el sí del dueño al terminar el piloto)." },
+  activation: { target: 0.4, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: 40 % de los socios nuevos registra una sesión en sus primeros 7 días." },
+  adoption: { target: 0.2, better: "higher", basis: "Estándar de SETTA: 1 de cada 5 usuarios declarados por el gimnasio usa la app cada mes." },
+  habit: { target: 0.5, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: la mitad de los socios activos registra 2 o más sesiones por semana." },
+  coaches: { target: 0.5, better: "higher", basis: "Hoja de ruta de SETTA: en la mayoría de los gimnasios los entrenadores asignan rutinas." },
+};
+
+function isSettaAdmin(env, user) {
+  const emails = String(env.SETTA_ADMIN_EMAILS || "").split(",").map((email) => email.trim().toLowerCase()).filter(Boolean);
+  return Boolean(user?.email) && emails.includes(String(user.email).toLowerCase());
+}
+
+function settaTier(users) {
+  return SETTA_TIERS.find((tier) => users <= tier.upTo);
+}
+
+async function handleAdmin(request, env, url, user) {
+  const method = request.method;
+  const path = url.pathname.slice("/api/admin".length);
+  if (path === "/overview" && method === "GET") return adminOverview(env);
+  if (path === "/gyms" && method === "GET") return adminGyms(env);
+  const gym = path.match(/^\/gyms\/(\d+)(\/contract)?$/);
+  if (gym && !gym[2] && method === "GET") return adminGym(env, Number(gym[1]));
+  if (gym && gym[2] && method === "PUT") return saveContract(request, env, user.id, Number(gym[1]));
+  if (path === "/charges" && method === "GET") return listCharges(env, url.searchParams.get("status"));
+  if (path === "/charges/generate" && method === "POST") return generateCharges(request, env, user.id);
+  const charge = path.match(/^\/charges\/(\d+)$/);
+  if (charge && method === "PATCH") return updateCharge(request, env, Number(charge[1]));
+  if (charge && method === "DELETE") return deleteCharge(env, Number(charge[1]));
+  if (path === "/costs" && method === "PUT") return saveSettaCosts(request, env, user.id);
+  return null;
+}
+
+function validateContract(body) {
+  const contract = {
+    status: String(body.status || ""),
+    declaredUsers: Number(body.declaredUsers),
+    city: String(body.city ?? "").replace(/\s+/g, " ").trim(),
+    pilotStart: body.pilotStart ? String(body.pilotStart) : null,
+    startDate: body.startDate ? String(body.startDate) : null,
+    endDate: body.endDate ? String(body.endDate) : null,
+  };
+  const tier = integerIn(contract.declaredUsers, 1, 1_000_000) ? settaTier(contract.declaredUsers) : null;
+  contract.licenseCents = body.license === undefined || body.license === "" ? (tier ? tier.license * 100 : NaN) : parseMoneyCents(body.license);
+  contract.feeCents = body.fee === undefined || body.fee === "" ? (tier ? tier.fee * 100 : NaN) : parseMoneyCents(body.fee);
+  if (!CONTRACT_STATUSES.includes(contract.status)) contract.error = "El estado debe ser piloto, activo o cancelado.";
+  else if (!tier) contract.error = "Los usuarios declarados deben ser un número entre 1 y 1000000.";
+  else if (contract.city.length > 60) contract.error = "La ciudad admite hasta 60 caracteres.";
+  else if ([contract.pilotStart, contract.startDate, contract.endDate].some((date) => date !== null && !isCalendarDate(date))) contract.error = "Las fechas deben ser AAAA-MM-DD.";
+  else if (!integerIn(contract.licenseCents, 0, 100_000_000) || !integerIn(contract.feeCents, 0, 10_000_000)) contract.error = "Licencia o fee inválidos.";
+  else if (contract.status === "piloto" && !contract.pilotStart) contract.error = "Un piloto necesita su fecha de inicio.";
+  else if (contract.status !== "piloto" && !contract.startDate) contract.error = "Falta la fecha desde la que el gimnasio paga.";
+  else if (contract.status === "cancelado" && !contract.endDate) contract.error = "Falta la fecha de cancelación.";
+  else if (contract.endDate && contract.startDate && contract.endDate < contract.startDate) contract.error = "La cancelación no puede ser antes del inicio.";
+  return contract;
+}
+
+// Saving an active contract also bills its license once, in its start month.
+async function saveContract(request, env, adminId, gymId) {
+  const gym = await env.SETTA_DB.prepare("SELECT id FROM gyms WHERE id = ?").bind(gymId).first();
+  if (!gym) return json({ error: "Gimnasio no encontrado." }, 404);
+  const contract = validateContract(await readJson(request));
+  if (contract.error) return json({ error: contract.error }, 400);
+  const statements = [env.SETTA_DB.prepare(
+    `INSERT INTO setta_contracts (gym_id, status, declared_users, license_cents, monthly_fee_cents, city, pilot_start, start_date, end_date, updated_by_user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(gym_id) DO UPDATE SET status = excluded.status, declared_users = excluded.declared_users,
+       license_cents = excluded.license_cents, monthly_fee_cents = excluded.monthly_fee_cents, city = excluded.city,
+       pilot_start = excluded.pilot_start, start_date = excluded.start_date, end_date = excluded.end_date,
+       updated_by_user_id = excluded.updated_by_user_id, updated_at = CURRENT_TIMESTAMP`,
+  ).bind(gymId, contract.status, contract.declaredUsers, contract.licenseCents, contract.feeCents, contract.city,
+    contract.pilotStart, contract.startDate, contract.endDate, adminId)];
+  if (contract.startDate && contract.licenseCents > 0) {
+    statements.push(env.SETTA_DB.prepare(
+      `INSERT INTO setta_charges (gym_id, concept, period, amount_cents, created_by_user_id) VALUES (?, 'licencia', ?, ?, ?)
+       ON CONFLICT(gym_id, concept, period) DO NOTHING`,
+    ).bind(gymId, contract.startDate.slice(0, 7), contract.licenseCents, adminId));
+  }
+  await env.SETTA_DB.batch(statements);
+  return adminGym(env, gymId);
+}
+
+// The month's maintenance fee for every gym paying that month, once.
+async function generateCharges(request, env, adminId) {
+  const body = await readJson(request);
+  const month = String(body.month || "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: "El mes debe ser AAAA-MM." }, 400);
+  const result = await env.SETTA_DB.prepare(
+    `INSERT INTO setta_charges (gym_id, concept, period, amount_cents, created_by_user_id)
+     SELECT gym_id, 'fee', ?1, monthly_fee_cents, ?4 FROM setta_contracts
+     WHERE monthly_fee_cents > 0 AND start_date IS NOT NULL AND start_date <= ?3 AND (end_date IS NULL OR end_date >= ?2)
+     ON CONFLICT(gym_id, concept, period) DO NOTHING`,
+  ).bind(month, `${month}-01`, monthEnd(month), adminId).run();
+  return json({ created: result.meta.changes || 0 });
+}
+
+async function listCharges(env, status) {
+  const filter = ["pagado", "pendiente"].includes(status) ? status : null;
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT s.id, s.gym_id, g.name AS gym_name, s.concept, s.period, s.amount_cents, s.status, s.paid_on
+     FROM setta_charges s JOIN gyms g ON g.id = s.gym_id
+     WHERE ?1 IS NULL OR s.status = ?1 ORDER BY s.period DESC, g.name COLLATE NOCASE LIMIT 500`,
+  ).bind(filter).all();
+  return json({ charges: rows.results.map((row) => ({
+    id: row.id, gymId: row.gym_id, gymName: row.gym_name, concept: row.concept, period: row.period,
+    amount: row.amount_cents / 100, status: row.status, paidOn: row.paid_on,
+  })) });
+}
+
+async function updateCharge(request, env, chargeId) {
+  const body = await readJson(request);
+  const status = String(body.status || "");
+  if (!["pagado", "pendiente"].includes(status)) return json({ error: "El estado debe ser pagado o pendiente." }, 400);
+  const paidOn = status === "pagado" ? String(body.paidOn || "") : null;
+  if (status === "pagado" && !isCalendarDate(paidOn)) return json({ error: "La fecha de pago debe ser AAAA-MM-DD." }, 400);
+  const result = await env.SETTA_DB.prepare("UPDATE setta_charges SET status = ?, paid_on = ? WHERE id = ?").bind(status, paidOn, chargeId).run();
+  if (!result.meta.changes) return json({ error: "Cobro no encontrado." }, 404);
+  return json({ ok: true });
+}
+
+async function deleteCharge(env, chargeId) {
+  const result = await env.SETTA_DB.prepare("DELETE FROM setta_charges WHERE id = ?").bind(chargeId).run();
+  if (!result.meta.changes) return json({ error: "Cobro no encontrado." }, 404);
+  return json({ ok: true });
+}
+
+async function saveSettaCosts(request, env, adminId) {
+  const body = await readJson(request);
+  const month = String(body.month || "");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return json({ error: "El mes debe ser AAAA-MM." }, 400);
+  const entries = body.items && typeof body.items === "object" ? Object.entries(body.items) : [];
+  if (!entries.length) return json({ error: "Escribe al menos un costo." }, 400);
+  const statements = [];
+  for (const [category, value] of entries) {
+    if (!SETTA_COST_CATEGORIES.includes(category)) return json({ error: "Categoría de costo inválida." }, 400);
+    if (value === null || String(value).trim() === "") {
+      statements.push(env.SETTA_DB.prepare("DELETE FROM setta_costs WHERE month = ? AND category = ?").bind(month, category));
+      continue;
+    }
+    const cents = parseMoneyCents(value);
+    if (!integerIn(cents, 0, 1_000_000_000)) return json({ error: "Cada costo debe ser un monto entre 0 y 10000000, con punto o coma para los centavos." }, 400);
+    statements.push(env.SETTA_DB.prepare(
+      `INSERT INTO setta_costs (month, category, amount_cents, updated_by_user_id) VALUES (?, ?, ?, ?)
+       ON CONFLICT(month, category) DO UPDATE SET amount_cents = excluded.amount_cents,
+         updated_by_user_id = excluded.updated_by_user_id, updated_at = CURRENT_TIMESTAMP`,
+    ).bind(month, category, cents, adminId));
+  }
+  await env.SETTA_DB.batch(statements);
+  return json({ ok: true });
+}
+
+// Members of every gym, by month: who trained, with 8+ sessions, who joined
+// and who of them trained in their first week. Counts only.
+async function gymUsageByMonth(env, from, today, gymId = null) {
+  const scope = gymId === null ? "" : "AND gm.gym_id = ?3";
+  const bind = (statement) => (gymId === null ? statement.bind(from, today) : statement.bind(from, today, gymId));
+  const [activity, joins] = await Promise.all([
+    bind(env.SETTA_DB.prepare(
+      `SELECT gym_id, ym, COUNT(*) AS active, SUM(n >= 8) AS habit FROM (
+         SELECT gm.gym_id, w.user_id, substr(w.workout_date, 1, 7) AS ym, COUNT(*) AS n
+         FROM gym_members gm JOIN workouts w ON w.user_id = gm.user_id
+         WHERE gm.role = 'member' AND w.workout_date BETWEEN ?1 AND ?2 ${scope}
+           AND w.workout_date >= substr(gm.joined_at, 1, 10)
+           AND (gm.status = 'active' OR w.workout_date <= substr(gm.updated_at, 1, 10))
+         GROUP BY gm.gym_id, w.user_id, ym)
+       GROUP BY gym_id, ym`,
+    )).all(),
+    bind(env.SETTA_DB.prepare(
+      `SELECT gm.gym_id, substr(gm.joined_at, 1, 7) AS ym, COUNT(*) AS joined,
+         SUM(EXISTS (SELECT 1 FROM workouts w WHERE w.user_id = gm.user_id
+           AND w.workout_date BETWEEN substr(gm.joined_at, 1, 10) AND date(gm.joined_at, '+7 days'))) AS activated
+       FROM gym_members gm WHERE gm.role = 'member' AND gm.joined_at >= ?1 AND gm.joined_at <= ?2 || ' 23:59:59' ${scope}
+       GROUP BY gm.gym_id, ym`,
+    )).all(),
+  ]);
+  return { activity: activity.results, joins: joins.results };
+}
+
+function serializeContract(row) {
+  if (!row) return null;
+  return {
+    status: row.status, declaredUsers: row.declared_users, license: row.license_cents / 100, fee: row.monthly_fee_cents / 100,
+    city: row.city, pilotStart: row.pilot_start, startDate: row.start_date, endDate: row.end_date,
+  };
+}
+
+// Paying in a month: started on or before its last day and not cancelled before its first.
+function payingIn(contract, month) {
+  return Boolean(contract.start_date) && contract.start_date <= monthEnd(month) && (!contract.end_date || contract.end_date >= `${month}-01`);
+}
+
+function pilotIn(contract, month) {
+  return Boolean(contract.pilot_start) && contract.pilot_start <= monthEnd(month)
+    && (!contract.start_date || contract.start_date > monthEnd(month))
+    && !(contract.status === "cancelado" && !contract.start_date && contract.end_date && contract.end_date < `${month}-01`);
+}
+
+async function adminOverview(env) {
+  const { today } = gymCalendar();
+  const current = today.slice(0, 7);
+  const months = Array.from({ length: FINANCE_MONTHS }, (_, i) => monthShift(current, i - FINANCE_MONTHS + 1));
+  const from = `${monthShift(months[0], -1)}-01`;
+  const db = env.SETTA_DB;
+  const [contracts, charges, costs, usage, coachMonths] = await Promise.all([
+    db.prepare("SELECT * FROM setta_contracts").all(),
+    db.prepare(
+      `SELECT period, SUM(amount_cents) AS billed, SUM(CASE WHEN status = 'pagado' THEN amount_cents ELSE 0 END) AS paid,
+         SUM(CASE WHEN concept = 'licencia' AND status = 'pagado' THEN amount_cents ELSE 0 END) AS licenses
+       FROM setta_charges WHERE period >= ? GROUP BY period`,
+    ).bind(months[0]).all(),
+    db.prepare("SELECT month, category, amount_cents FROM setta_costs WHERE month >= ?").bind(months[0]).all(),
+    gymUsageByMonth(env, from, today),
+    db.prepare(
+      `SELECT DISTINCT r.gym_id, substr(a.assigned_at, 1, 7) AS ym FROM gym_routine_assignments a
+       JOIN gym_routines r ON r.id = a.routine_id WHERE a.assigned_at >= ?`,
+    ).bind(from).all(),
+  ]);
+  const list = contracts.results;
+  const byPeriod = new Map(charges.results.map((row) => [row.period, row]));
+  const costRows = costs.results.map((row) => ({ month: row.month, category: row.category, amount: row.amount_cents / 100 }));
+  const costTotal = new Map();
+  for (const row of costRows) costTotal.set(row.month, (costTotal.get(row.month) || 0) + row.amount);
+  const clientIds = (month) => new Set(list.filter((c) => payingIn(c, month) || pilotIn(c, month)).map((c) => c.gym_id));
+  const share = (part, whole) => (whole ? part / whole : null);
+
+  const series = months.map((month) => {
+    const paying = list.filter((c) => payingIn(c, month));
+    const previousPaying = list.filter((c) => payingIn(c, monthShift(month, -1)));
+    const lost = previousPaying.filter((c) => c.end_date && c.end_date.slice(0, 7) === month).length;
+    const clients = clientIds(month);
+    const act = usage.activity.filter((row) => row.ym === month && clients.has(row.gym_id));
+    const joined = usage.joins.filter((row) => row.ym === month && clients.has(row.gym_id));
+    const declared = list.filter((c) => clients.has(c.gym_id)).reduce((sum, c) => sum + c.declared_users, 0);
+    const activeUsers = act.reduce((sum, row) => sum + row.active, 0);
+    const charge = byPeriod.get(month);
+    const mrr = paying.reduce((sum, c) => sum + c.monthly_fee_cents, 0) / 100;
+    const costsOfMonth = costTotal.has(month) ? costTotal.get(month) : null;
+    const coachGyms = coachMonths.results.filter((row) => row.ym === month && clients.has(row.gym_id)).length;
+    return {
+      month,
+      complete: month < current,
+      payingGyms: paying.length,
+      pilotGyms: list.filter((c) => pilotIn(c, month)).length,
+      newPaying: paying.filter((c) => c.start_date.slice(0, 7) === month).length,
+      lostGyms: lost,
+      churn: month < current && previousPaying.length ? lost / previousPaying.length : null,
+      mrr,
+      billed: charge ? charge.billed / 100 : 0,
+      revenue: charge ? charge.paid / 100 : 0,
+      licenses: charge ? charge.licenses / 100 : 0,
+      collection: charge?.billed ? charge.paid / charge.billed : null,
+      costs: costsOfMonth,
+      coverage: costsOfMonth ? mrr / costsOfMonth : null,
+      result: costsOfMonth === null ? null : (charge ? charge.paid / 100 : 0) - costsOfMonth,
+      declaredUsers: declared,
+      activeUsers,
+      adoption: share(activeUsers, declared),
+      habit: share(act.reduce((sum, row) => sum + row.habit, 0), activeUsers),
+      activation: month < current || monthEnd(month) <= today ? share(joined.reduce((s, r) => s + r.activated, 0), joined.reduce((s, r) => s + r.joined, 0)) : null,
+      coachShare: share(coachGyms, clients.size),
+    };
+  });
+
+  const reference = monthShift(current, -1);
+  const ref = series.find((row) => row.month === reference);
+  // Pilots that already ended one way or the other: they started paying, or were cancelled before paying.
+  const decided = list.filter((c) => c.pilot_start && (c.start_date || c.status === "cancelado"));
+  const converted = decided.filter((c) => c.start_date).length;
+  const kpi = (id, perspective, name, value, unit, note, extra = {}) => {
+    const rule = SETTA_TARGETS[id];
+    const met = value === null ? null : rule.better === "higher" ? value >= rule.target : value <= rule.target;
+    return { id, perspective, name, value, unit, target: rule.target, better: rule.better, met, basis: rule.basis, note, ...extra };
+  };
+  const kpis = [
+    kpi("coverage", "Financiera", "Cobertura de costos", ref.coverage, "ratio", "Ingreso recurrente del mes (MRR) ÷ costos del mes. 100 % es el punto de equilibrio."),
+    kpi("collection", "Financiera", "Tasa de cobranza", ref.collection, "pct", "Cobros pagados ÷ cobros emitidos del mes (licencias y fees)."),
+    kpi("churn", "Cliente", "Churn de gimnasios", ref.churn, "pct", "Gimnasios que cancelaron en el mes ÷ gimnasios que pagaban el mes anterior."),
+    kpi("conversion", "Cliente", "Conversión de pilotos", share(converted, decided.length), "pct", "Pilotos que pasaron a pagar ÷ pilotos ya terminados.", { month: current, count: `${converted} de ${decided.length}` }),
+    kpi("activation", "Procesos internos", "Activación de socios nuevos", ref.activation, "pct", "Socios nuevos de los gimnasios clientes que registran una sesión en sus primeros 7 días."),
+    kpi("adoption", "Procesos internos", "Adopción de la app", ref.adoption, "pct", "Socios que registraron al menos una sesión en el mes ÷ usuarios declarados en los contratos."),
+    kpi("habit", "Aprendizaje y crecimiento", "Hábito de registro", ref.habit, "pct", "Socios activos con 8 o más sesiones registradas en el mes ÷ socios activos."),
+    kpi("coaches", "Aprendizaje y crecimiento", "Gimnasios con entrenadores activos", ref.coachShare, "pct", "Gimnasios clientes donde un entrenador asignó al menos una rutina en el mes ÷ gimnasios clientes."),
+  ];
+  return json({
+    today, referenceMonth: reference, months: series, kpis, costs: costRows, costCategories: SETTA_COST_CATEGORIES,
+    tiers: SETTA_TIERS.map((tier) => ({ upTo: Number.isFinite(tier.upTo) ? tier.upTo : null, license: tier.license, fee: tier.fee })),
+    totals: {
+      payingGyms: list.filter((c) => payingIn(c, current)).length,
+      pilotGyms: list.filter((c) => pilotIn(c, current)).length,
+      mrr: list.filter((c) => payingIn(c, current)).reduce((sum, c) => sum + c.monthly_fee_cents, 0) / 100,
+    },
+  });
+}
+
+async function adminGyms(env) {
+  const { today } = gymCalendar();
+  const last = monthShift(today.slice(0, 7), -1);
+  const rows = await env.SETTA_DB.prepare(
+    `SELECT g.id, g.name, g.created_at, c.*,
+       (SELECT u.display_name FROM gym_members gm JOIN users u ON u.id = gm.user_id
+        WHERE gm.gym_id = g.id AND gm.role = 'owner' AND gm.status = 'active' ORDER BY gm.joined_at LIMIT 1) AS owner_name,
+       (SELECT COUNT(*) FROM gym_members gm WHERE gm.gym_id = g.id AND gm.role = 'member' AND gm.status = 'active') AS members,
+       (SELECT COUNT(*) FROM gym_members gm WHERE gm.gym_id = g.id AND gm.role = 'coach' AND gm.status = 'active') AS coaches,
+       (SELECT COUNT(DISTINCT w.user_id) FROM gym_members gm JOIN workouts w ON w.user_id = gm.user_id
+        WHERE gm.gym_id = g.id AND gm.role = 'member' AND gm.status = 'active' AND substr(w.workout_date, 1, 7) = ?1) AS active_last_month,
+       (SELECT MAX(w.workout_date) FROM gym_members gm JOIN workouts w ON w.user_id = gm.user_id
+        WHERE gm.gym_id = g.id AND gm.status = 'active') AS last_session,
+       (SELECT COALESCE(SUM(amount_cents), 0) FROM setta_charges s WHERE s.gym_id = g.id AND s.status = 'pendiente') AS pending_cents
+     FROM gyms g LEFT JOIN setta_contracts c ON c.gym_id = g.id
+     ORDER BY CASE c.status WHEN 'activo' THEN 0 WHEN 'piloto' THEN 1 WHEN 'cancelado' THEN 3 ELSE 2 END, g.name COLLATE NOCASE`,
+  ).bind(last).all();
+  return json({
+    lastMonth: last,
+    gyms: rows.results.map((row) => ({
+      id: row.id, name: row.name, createdAt: row.created_at, ownerName: row.owner_name, members: row.members, coaches: row.coaches,
+      activeLastMonth: row.active_last_month, lastSession: row.last_session, pending: row.pending_cents / 100,
+      contract: row.status ? serializeContract(row) : null,
+    })),
+  });
+}
+
+async function adminGym(env, gymId) {
+  const { today } = gymCalendar();
+  const current = today.slice(0, 7);
+  const months = Array.from({ length: FINANCE_MONTHS }, (_, i) => monthShift(current, i - FINANCE_MONTHS + 1));
+  const gym = await env.SETTA_DB.prepare(
+    `SELECT g.id, g.name, g.brand_color, g.created_at,
+       (SELECT u.display_name FROM gym_members gm JOIN users u ON u.id = gm.user_id
+        WHERE gm.gym_id = g.id AND gm.role = 'owner' AND gm.status = 'active' ORDER BY gm.joined_at LIMIT 1) AS owner_name,
+       (SELECT COUNT(*) FROM gym_members gm WHERE gm.gym_id = g.id AND gm.role = 'member' AND gm.status = 'active') AS members,
+       (SELECT COUNT(*) FROM gym_members gm WHERE gm.gym_id = g.id AND gm.role = 'coach' AND gm.status = 'active') AS coaches,
+       (SELECT COUNT(*) FROM gym_routines r WHERE r.gym_id = g.id) AS routines
+     FROM gyms g WHERE g.id = ?`,
+  ).bind(gymId).first();
+  if (!gym) return json({ error: "Gimnasio no encontrado." }, 404);
+  const [contract, charges, usage] = await Promise.all([
+    env.SETTA_DB.prepare("SELECT * FROM setta_contracts WHERE gym_id = ?").bind(gymId).first(),
+    env.SETTA_DB.prepare("SELECT * FROM setta_charges WHERE gym_id = ? ORDER BY period DESC, concept").bind(gymId).all(),
+    gymUsageByMonth(env, `${months[0]}-01`, today, gymId),
+  ]);
+  return json({
+    gym: {
+      id: gym.id, name: gym.name, brandColor: gym.brand_color, createdAt: gym.created_at, ownerName: gym.owner_name,
+      members: gym.members, coaches: gym.coaches, routines: gym.routines,
+    },
+    contract: serializeContract(contract),
+    charges: charges.results.map((row) => ({ id: row.id, concept: row.concept, period: row.period, amount: row.amount_cents / 100, status: row.status, paidOn: row.paid_on })),
+    months: months.map((month) => {
+      const act = usage.activity.find((row) => row.ym === month);
+      const joined = usage.joins.find((row) => row.ym === month);
+      return {
+        month, activeUsers: act?.active || 0, habit: act?.active ? act.habit / act.active : null,
+        newMembers: joined?.joined || 0, activation: joined?.joined ? joined.activated / joined.joined : null,
+      };
+    }),
+    tiers: SETTA_TIERS.map((tier) => ({ upTo: Number.isFinite(tier.upTo) ? tier.upTo : null, license: tier.license, fee: tier.fee })),
   });
 }
 

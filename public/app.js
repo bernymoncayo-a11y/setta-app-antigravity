@@ -8,8 +8,21 @@ const tabs = [
 ];
 const GYM_TAB = ["gym", "Gimnasio", "users"];
 
+// SETTA's own team only sees the administration of the business.
+const ADMIN_TABS = [
+  ["admin-summary", "Resumen", "trend"],
+  ["admin-gyms", "Gimnasios", "users"],
+  ["admin-charges", "Cobros", "list"],
+  ["admin-costs", "Costos", "target"],
+];
+
+function isAdmin() {
+  return Boolean(state.user?.isAdmin);
+}
+
 // The owner and the coaches of the active gym get a fifth tab with its panel.
 function appTabs() {
+  if (isAdmin()) return ADMIN_TABS;
   return isStaff(activeGym()) ? [...tabs, GYM_TAB] : tabs;
 }
 
@@ -95,6 +108,8 @@ const state = {
   gymRoleDraft: null,
   gymLeaveId: null,
   paymentDeleteId: null,
+  // SETTA administration: the business overview, the gyms, charges and costs.
+  admin: emptyAdmin(),
   authMode: "login",
   modal: null,
   tutorialStep: 0,
@@ -699,6 +714,10 @@ async function boot() {
 }
 
 async function loadData() {
+  if (isAdmin()) {
+    state.tab = "admin-summary";
+    return;
+  }
   const [profileData, workoutsData, assignedData] = await Promise.all([
     api("/api/training-profile"),
     api(`/api/workouts?limit=${WORKOUT_PAGE}`),
@@ -790,7 +809,8 @@ function render() {
 
   const initials = state.user.displayName.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   const navTabs = appTabs();
-  if (!navTabs.some(([value]) => value === state.tab)) state.tab = "dashboard";
+  if (!navTabs.some(([value]) => value === state.tab)) state.tab = navTabs[0][0];
+  const admin = isAdmin();
   const activeIndex = Math.max(0, navTabs.findIndex(([value]) => value === state.tab));
   const navStyle = `--active-index:${activeIndex};--tab-count:${navTabs.length}`;
   const key = viewKey();
@@ -805,14 +825,14 @@ function render() {
     <header class="app-header" data-key="header">
       <div class="header-inner">
         <div class="header-brand">
-          <button class="brand" data-action="tab" data-tab="dashboard" aria-label="Ir al panel">
+          <button class="brand" data-action="tab" data-tab="${navTabs[0][0]}" aria-label="Ir al inicio">
             ${brandMark()}
           </button>
-          ${activeGym() ? `<span class="gym-chip truncate">${escapeHtml(activeGym().name)}</span>` : ""}
+          ${admin ? '<span class="gym-chip truncate">Administración SETTA</span>' : activeGym() ? `<span class="gym-chip truncate">${escapeHtml(activeGym().name)}</span>` : ""}
         </div>
         <div class="header-actions">
-          <button class="btn" data-action="new-workout">${icon("plus")}Registrar sesión</button>
-          <button class="avatar" data-action="profile" aria-label="Abrir perfil">${escapeHtml(initials)}</button>
+          ${admin ? `<button class="btn secondary" data-action="logout">Salir</button>` : `<button class="btn" data-action="new-workout">${icon("plus")}Registrar sesión</button>
+          <button class="avatar" data-action="profile" aria-label="Abrir perfil">${escapeHtml(initials)}</button>`}
         </div>
       </div>
     </header>
@@ -898,7 +918,8 @@ async function handleAuth(event) {
     }
     const path = mode === "register" ? "/api/auth/register" : mode === "reset" ? "/api/auth/password/reset" : "/api/auth/login";
     const { user } = await api(path, { method: "POST", body: JSON.stringify(mode === "reset" ? { token: state.resetToken, password: body.password } : body) });
-    state.user = user;
+    // /api/auth/me also says whether the account belongs to SETTA's team.
+    state.user = (await api("/api/auth/me").catch(() => ({}))).user || user;
     state.resetToken = null;
     state.authMode = "login";
     await claimSitesMigrationSafely();
@@ -942,6 +963,7 @@ function navButtons(mobile = false) {
 }
 
 function renderView() {
+  if (state.tab.startsWith("admin-")) return renderAdmin();
   if (state.tab === "gym") return renderGym();
   if (state.tab === "train") return `${state.modal === "tutorial" && ["readiness", "exercises"].includes(state.train.stage) ? '<div class="notice">Vista de ejemplo del tutorial · nada de lo que ves aquí se guardará.</div>' : ""}${renderTrain()}`;
   if (state.tab === "progress") return renderProgress();
@@ -1817,6 +1839,279 @@ function renderMembersCard(gym) {
   </section>`;
 }
 
+// ---------------------------------------------------------------- SETTA administration
+// SETTA's own business: which gyms are clients, what they pay SETTA, SETTA's
+// costs and its scorecard. Of a gym's members it only shows counts.
+const CONTRACT_LABELS = { piloto: "Piloto", activo: "Activo", cancelado: "Cancelado" };
+const SETTA_COST_LABELS = { nomina: "Nómina (con IESS y beneficios)", infraestructura: "Infraestructura (Cloudflare, correo, dominio)", herramientas: "Herramientas", marketing: "Marketing", otros: "Otros" };
+// Monthly costs of the year-1 model approved for SETTA, shown as a reference next to the form.
+const SETTA_COST_REFERENCE = { nomina: 4819.21, infraestructura: 31, marketing: 300 };
+
+function emptyAdmin() {
+  return { overview: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null };
+}
+
+async function loadAdminPart(part, path) {
+  const admin = state.admin;
+  if (admin[part].loading) return;
+  admin[part] = { ...emptyPanel(), key: path, loading: true };
+  try {
+    const data = await api(path);
+    if (state.admin !== admin || admin[part].key !== path) return;
+    admin[part] = { key: path, data, loading: false, error: false, loadedAt: Date.now() };
+    if (part === "overview" && !admin.costs) fillAdminCosts(data.referenceMonth);
+    if (part === "gym") admin.contract = contractDraft(data);
+  } catch {
+    if (state.admin === admin && admin[part].key === path) admin[part] = { ...admin[part], loading: false, error: true };
+  }
+  render();
+}
+
+function adminData(part, path) {
+  const panel = state.admin[part];
+  if (panel.key !== path && !panel.loading) queueMicrotask(() => loadAdminPart(part, path));
+  return panel.key === path ? panel.data : null;
+}
+
+function reloadAdmin(...parts) {
+  for (const part of parts) state.admin[part] = emptyPanel();
+  render();
+}
+
+function adminStatus(panel, label) {
+  if (panel.error) return `<section class="card"><div class="notice warning">No se pudo cargar ${label}. <button class="inline-link" data-action="admin-retry">Reintentar</button></div></section>`;
+  return '<section class="card"><p class="muted list-status">Cargando…</p></section>';
+}
+
+function renderAdmin() {
+  const titles = {
+    "admin-summary": ["Resumen", "Cómo va SETTA como empresa: clientes, ingreso recurrente, costos y su Balanced Scorecard."],
+    "admin-gyms": ["Gimnasios", "Todos los gimnasios que usan SETTA, su contrato y cuánto usan la app."],
+    "admin-charges": ["Cobros", "Licencias y fees de mantenimiento que SETTA cobra a cada gimnasio."],
+    "admin-costs": ["Costos", "Lo que le cuesta a SETTA operar cada mes."],
+  };
+  const [title, lead] = state.tab === "admin-gyms" && state.admin.gymId ? ["Gimnasio", "Contrato, cobros y uso de la app."] : titles[state.tab];
+  const head = `<div class="page-head"><div><p class="section-label">SETTA · ADMINISTRACIÓN</p><h1 class="page-title">${title}</h1><p class="muted">${lead}</p></div></div>`;
+  if (state.tab === "admin-gyms") return head + (state.admin.gymId ? renderAdminGym() : renderAdminGyms());
+  if (state.tab === "admin-charges") return head + renderAdminCharges();
+  if (state.tab === "admin-costs") return head + renderAdminCosts();
+  return head + renderAdminSummary();
+}
+
+function renderAdminSummary() {
+  const data = adminData("overview", "/api/admin/overview");
+  if (!data) return adminStatus(state.admin.overview, "el resumen");
+  const totals = data.totals;
+  const tiles = `<section class="card gym-stats-card"><p class="section-label">HOY</p><h2>Clientes e ingreso recurrente</h2>
+    <div class="gym-stats">
+      <div><small>PAGANDO</small><strong>${formatNumber(totals.payingGyms)}</strong><span>gimnasios con contrato activo</span></div>
+      <div><small>EN PILOTO</small><strong>${formatNumber(totals.pilotGyms)}</strong><span>gimnasios probando gratis</span></div>
+      <div><small>MRR</small><strong>${money(totals.mrr)}</strong><span>fees de mantenimiento al mes</span></div>
+      <div><small>ARR</small><strong>${money(totals.mrr * 12)}</strong><span>MRR × 12</span></div>
+    </div></section>`;
+  const rows = data.months.slice(-12);
+  const top = Math.max(1, ...rows.map((row) => Math.max(row.mrr, row.costs || 0)));
+  const width = 320;
+  const height = 120;
+  const step = width / rows.length;
+  const y = (value) => height - (value / top) * (height - 12);
+  const bars = rows.map((row, index) => `<rect class="bar-ok" x="${(index * step + step * 0.18).toFixed(1)}" width="${(step * 0.64).toFixed(1)}" y="${y(row.mrr).toFixed(1)}" height="${(height - y(row.mrr)).toFixed(1)}" rx="3"><title>${monthLabel(row.month)}: MRR ${money(row.mrr)}</title></rect>`).join("");
+  const costPoints = rows.map((row, index) => (row.costs === null ? null : `${(index * step + step / 2).toFixed(1)},${y(row.costs).toFixed(1)}`)).filter(Boolean).join(" ");
+  const chart = `<section class="card churn-card"><p class="section-label">INGRESO RECURRENTE</p><h2>MRR frente a costos</h2>
+    <p class="muted">Barras: MRR de cada mes. Línea: costos registrados. Cuando las barras pasan la línea, SETTA cubre sus costos con lo recurrente.</p>
+    <div class="churn-chart"><svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="MRR y costos por mes">${bars}${costPoints ? `<polyline class="cost-line" points="${costPoints}" />` : ""}</svg><div class="churn-labels" data-style="--bars:${rows.length}">${rows.map((row) => `<span>${MONTH_NAMES[Number(row.month.slice(5, 7)) - 1]}</span>`).join("")}</div></div></section>`;
+  const table = `<section class="card money-card"><p class="section-label">MES A MES</p><h2>Clientes, ingresos y costos</h2>
+    <div class="money-table admin-table" role="table" aria-label="Clientes, ingresos y costos por mes">
+      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span><span role="columnheader">Pagando</span><span role="columnheader">MRR</span><span role="columnheader">Cobrado</span><span role="columnheader">Costos</span><span role="columnheader">Resultado</span></div>
+      ${rows.slice().reverse().map((row) => `<div class="money-row" role="row"><span role="cell">${monthLabel(row.month)}${row.complete ? "" : " (en curso)"}</span><span role="cell">${row.payingGyms}${row.pilotGyms ? ` +${row.pilotGyms}p` : ""}</span><span role="cell">${money(row.mrr)}</span><span role="cell">${row.revenue ? money(row.revenue) : "—"}</span><span role="cell">${row.costs === null ? "—" : money(row.costs)}</span><span role="cell" class="${row.result !== null && row.result < 0 ? "is-negative" : ""}">${row.result === null ? "—" : money(row.result)}</span></div>`).join("")}
+    </div>
+    <p class="chart-note">«+Np»: gimnasios en piloto ese mes. Cobrado incluye licencias y fees pagados. Resultado = cobrado − costos.</p></section>`;
+  const scorecard = renderScorecard({ ...data, today: data.today }, {
+    label: "BALANCED SCORECARD DE SETTA",
+    lead: "Se lee de abajo hacia arriba: entrenadores que usan SETTA y socios con hábito hacen que los nuevos se activen y la app se adopte; eso retiene a los gimnasios clientes y convierte los pilotos, y los clientes pagan los costos de SETTA.",
+    questions: {
+      "Financiera": "¿SETTA cobra lo que factura y cubre sus costos?",
+      "Cliente": "¿Los gimnasios se quedan y los pilotos se convierten en clientes?",
+      "Procesos internos": "¿Los socios de los gimnasios clientes empiezan y siguen usando la app?",
+      "Aprendizaje y crecimiento": "¿Entrenadores y socios crean el hábito que sostiene todo?",
+    },
+  });
+  return tiles + scorecard + chart + table;
+}
+
+function contractStatusPill(contract) {
+  if (!contract) return '<span class="kpi-status is-none">Sin contrato</span>';
+  const cls = contract.status === "activo" ? "is-ok" : contract.status === "cancelado" ? "is-bad" : "is-none";
+  return `<span class="kpi-status ${cls}">${CONTRACT_LABELS[contract.status]}</span>`;
+}
+
+function renderAdminGyms() {
+  const data = adminData("gyms", "/api/admin/gyms");
+  if (!data) return adminStatus(state.admin.gyms, "los gimnasios");
+  const rows = data.gyms.map((gym) => `<button type="button" class="list-item admin-gym-row" data-key="admin-gym:${gym.id}" data-action="admin-gym-open" data-gym-id="${gym.id}">
+      <div><strong>${escapeHtml(gym.name)}</strong><small>${gym.ownerName ? `Dueño: ${escapeHtml(gym.ownerName)} · ` : ""}${gym.contract ? `${formatNumber(gym.contract.declaredUsers)} usuarios declarados · ${money(gym.contract.fee)}/mes${gym.contract.city ? ` · ${escapeHtml(gym.contract.city)}` : ""}` : "sin contrato con SETTA"}</small><small>${formatNumber(gym.members)} socios en la app · ${formatNumber(gym.activeLastMonth)} activos en ${monthLabel(data.lastMonth)} · ${formatNumber(gym.coaches)} entrenadores${gym.pending ? ` · <b class="is-pending">${money(gym.pending)} por cobrar</b>` : ""}</small></div>
+      ${contractStatusPill(gym.contract)}
+    </button>`).join("");
+  return `<section class="card"><p class="section-label">CLIENTES</p><h2>${formatNumber(data.gyms.length)} ${data.gyms.length === 1 ? "gimnasio" : "gimnasios"}</h2>
+    <div class="list admin-gym-list">${rows || emptyState("Aún no hay gimnasios en SETTA.")}</div></section>`;
+}
+
+function contractDraft(data) {
+  const c = data.contract;
+  return {
+    gymId: data.gym.id,
+    status: c?.status || "piloto",
+    declaredUsers: String(c?.declaredUsers || ""),
+    city: c?.city || "",
+    pilotStart: c?.pilotStart || "",
+    startDate: c?.startDate || "",
+    endDate: c?.endDate || "",
+    saving: false,
+  };
+}
+
+function tierFor(tiers, users) {
+  const count = Number(users);
+  if (!Number.isInteger(count) || count < 1) return null;
+  return tiers.find((tier) => tier.upTo === null || count <= tier.upTo);
+}
+
+function renderAdminGym() {
+  const id = state.admin.gymId;
+  const data = adminData("gym", `/api/admin/gyms/${id}`);
+  const back = '<button class="btn ghost admin-back" data-action="admin-gym-close">← Todos los gimnasios</button>';
+  if (!data) return back + adminStatus(state.admin.gym, "el gimnasio");
+  const gym = data.gym;
+  const draft = state.admin.contract;
+  const tier = tierFor(data.tiers, draft.declaredUsers);
+  const date = (field, label) => `<label class="field">${label}<input type="date" data-contract="${field}" value="${escapeHtml(draft[field])}" /></label>`;
+  const usage = data.months.slice(-6).reverse();
+  const charges = data.charges.map((charge) => `<article class="list-item payment-row" data-key="charge:${charge.id}"><div><strong>${charge.concept === "licencia" ? "Licencia" : "Fee de mantenimiento"} · ${monthLabel(charge.period)}</strong><small>${charge.status === "pagado" ? `Pagado el ${formatDate(charge.paidOn)}` : "Pendiente"}</small></div><div class="row-actions"><div class="record-value"><strong>${money(charge.amount, 2)}</strong></div>${charge.status === "pendiente" ? `<button class="btn ghost" data-action="admin-charge-paid" data-charge-id="${charge.id}">Marcar pagado</button>` : `<button class="btn ghost" data-action="admin-charge-unpaid" data-charge-id="${charge.id}">Deshacer</button>`}</div></article>`).join("");
+  return `${back}
+    <section class="card gym-stats-card"><p class="section-label">${escapeHtml(gym.name.toUpperCase())}</p><h2>${gym.ownerName ? `Dueño: ${escapeHtml(gym.ownerName)}` : "Sin dueño activo"}</h2>
+      <div class="gym-stats">
+        <div><small>SOCIOS</small><strong>${formatNumber(gym.members)}</strong><span>con cuenta en la app</span></div>
+        <div><small>ENTRENADORES</small><strong>${formatNumber(gym.coaches)}</strong><span>${formatNumber(gym.routines)} rutinas creadas</span></div>
+        <div><small>CONTRATO</small><strong>${data.contract ? CONTRACT_LABELS[data.contract.status] : "—"}</strong><span>${data.contract ? `${money(data.contract.fee)}/mes` : "sin contrato"}</span></div>
+        <div><small>EN SETTA DESDE</small><strong>${formatDate(gym.createdAt.slice(0, 10))}</strong><span>creación del gimnasio</span></div>
+      </div></section>
+    <section class="card"><p class="section-label">CONTRATO CON SETTA</p><h2>Licencia y fee</h2>
+      <div class="form-grid">
+        <div class="form-row">
+          <label class="field">Estado<select data-contract="status">${Object.entries(CONTRACT_LABELS).map(([value, label]) => `<option value="${value}" ${draft.status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+          <label class="field">Usuarios declarados<input data-contract="declaredUsers" inputmode="numeric" value="${escapeHtml(draft.declaredUsers)}" placeholder="6000" /></label>
+          <label class="field">Ciudad<input data-contract="city" value="${escapeHtml(draft.city)}" maxlength="60" /></label>
+        </div>
+        <div class="form-row">${date("pilotStart", "Inicio del piloto")}${date("startDate", "Paga desde")}${date("endDate", "Cancelado el")}</div>
+        <p class="muted">${tier ? `Tramo: hasta ${tier.upTo ? formatNumber(tier.upTo) : "más de 9.000"} usuarios → licencia única de <b>${money(tier.license)}</b> y fee de <b>${money(tier.fee)}</b> al mes.` : "Escribe los usuarios declarados para ver la licencia y el fee."} Al guardar un contrato que ya paga, se emite su licencia en el mes de inicio.</p>
+      </div>
+      <button class="btn full" data-action="admin-contract-save" ${tier && !draft.saving ? "" : "disabled"}>${draft.saving ? "Guardando…" : "Guardar contrato"}</button>
+    </section>
+    <section class="card"><p class="section-label">COBROS</p><h2>Licencia y fees</h2><div class="list">${charges || emptyState("Aún no hay cobros para este gimnasio.")}</div></section>
+    <section class="card money-card"><p class="section-label">USO DE LA APP</p><h2>Últimos 6 meses</h2>
+      <div class="money-table" role="table" aria-label="Uso de la app por mes">
+        <div class="money-row money-head" role="row"><span role="columnheader">Mes</span><span role="columnheader">Activos</span><span role="columnheader">Hábito</span><span role="columnheader">Nuevos</span><span role="columnheader">Activación</span></div>
+        ${usage.map((row) => `<div class="money-row" role="row"><span role="cell">${monthLabel(row.month)}</span><span role="cell">${formatNumber(row.activeUsers)}</span><span role="cell">${row.habit === null ? "—" : percent(row.habit)}</span><span role="cell">${formatNumber(row.newMembers)}</span><span role="cell">${row.activation === null ? "—" : percent(row.activation)}</span></div>`).join("")}
+      </div>
+      <p class="chart-note">Activos: socios con al menos una sesión en el mes. Hábito: activos con 8 o más sesiones. Activación: nuevos que entrenan en su primera semana. Solo cifras, nunca datos de un socio.</p>
+    </section>`;
+}
+
+function renderAdminCharges() {
+  const data = adminData("charges", "/api/admin/charges?status=pendiente");
+  const month = state.admin.chargeMonth || monthShiftLocal(today().slice(0, 7), 0);
+  const generator = `<section class="card"><p class="section-label">FEES DEL MES</p><h2>Emitir fees de mantenimiento</h2>
+    <p class="muted">Crea el cobro del fee de cada gimnasio que paga ese mes. Si ya existe, no lo duplica.</p>
+    <div class="form-row"><label class="field">Mes<input type="month" data-admin-month value="${escapeHtml(month)}" /></label></div>
+    <button class="btn full" data-action="admin-charges-generate">Emitir fees de ${monthLabel(month)}</button></section>`;
+  if (!data) return generator + adminStatus(state.admin.charges, "los cobros");
+  const total = data.charges.reduce((sum, charge) => sum + charge.amount, 0);
+  const rows = data.charges.map((charge) => `<article class="list-item payment-row" data-key="pending:${charge.id}"><div><strong>${escapeHtml(charge.gymName)}</strong><small>${charge.concept === "licencia" ? "Licencia" : "Fee de mantenimiento"} · ${monthLabel(charge.period)}</small></div><div class="row-actions"><div class="record-value"><strong>${money(charge.amount, 2)}</strong></div><button class="btn ghost" data-action="admin-charge-paid" data-charge-id="${charge.id}">Marcar pagado</button></div></article>`).join("");
+  return `${generator}<section class="card"><p class="section-label">POR COBRAR</p><h2>${data.charges.length ? `${money(total)} pendientes` : "Nada pendiente"}</h2><div class="list">${rows || emptyState("Todos los cobros están pagados.")}</div></section>`;
+}
+
+function fillAdminCosts(month) {
+  const values = {};
+  for (const row of state.admin.overview.data?.costs || []) if (row.month === month) values[row.category] = String(row.amount);
+  state.admin.costs = { month, values };
+}
+
+function renderAdminCosts() {
+  const data = adminData("overview", "/api/admin/overview");
+  if (!data) return adminStatus(state.admin.overview, "los costos");
+  if (!state.admin.costs) fillAdminCosts(data.referenceMonth);
+  const draft = state.admin.costs;
+  const rows = data.months.slice(-6).reverse();
+  return `<section class="card expense-card"><p class="section-label">COSTOS DE SETTA</p><h2>Costos del mes</h2>
+      <p class="muted">Escribe lo que SETTA pagó en el mes. Con esto se calculan la cobertura de costos y el resultado. La referencia es el modelo del año 1: 3 personas (fundador US$ 1.500, desarrollador US$ 1.300, ventas y soporte US$ 1.000) con IESS, décimos y vacaciones; Cloudflare, correo y dominio; marketing como supuesto.</p>
+      <div class="form-grid">
+        <label class="field">Mes<input type="month" data-admin-cost="month" value="${escapeHtml(draft.month)}" max="${data.today.slice(0, 7)}" /></label>
+        <div class="expense-grid">${data.costCategories.map((category) => `<label class="field">${SETTA_COST_LABELS[category]}<input data-admin-cost="${category}" inputmode="decimal" value="${escapeHtml(draft.values[category] ?? "")}" placeholder="${SETTA_COST_REFERENCE[category] ? `Ref. ${formatNumber(SETTA_COST_REFERENCE[category])}` : "0,00"}" /></label>`).join("")}</div>
+      </div>
+      <button class="btn full" data-action="admin-costs-save">Guardar costos de ${monthLabel(draft.month)}</button>
+    </section>
+    <section class="card money-card"><p class="section-label">ÚLTIMOS 6 MESES</p><h2>Costos registrados</h2>
+      <div class="money-table" role="table" aria-label="Costos por mes"><div class="money-row money-head" role="row"><span role="columnheader">Mes</span><span role="columnheader">Costos</span><span role="columnheader">MRR</span><span role="columnheader">Cobertura</span><span role="columnheader">Resultado</span></div>
+      ${rows.map((row) => `<div class="money-row" role="row"><span role="cell">${monthLabel(row.month)}</span><span role="cell">${row.costs === null ? "—" : money(row.costs)}</span><span role="cell">${money(row.mrr)}</span><span role="cell">${row.coverage === null ? "—" : percent(row.coverage)}</span><span role="cell" class="${row.result !== null && row.result < 0 ? "is-negative" : ""}">${row.result === null ? "—" : money(row.result)}</span></div>`).join("")}</div>
+    </section>`;
+}
+
+async function saveContract() {
+  const draft = state.admin.contract;
+  draft.saving = true;
+  render();
+  try {
+    const data = await api(`/api/admin/gyms/${draft.gymId}/contract`, { method: "PUT", body: JSON.stringify({
+      status: draft.status, declaredUsers: Number(draft.declaredUsers), city: draft.city,
+      pilotStart: draft.pilotStart || null, startDate: draft.startDate || null, endDate: draft.endDate || null,
+    }) });
+    state.admin.gym = { key: `/api/admin/gyms/${draft.gymId}`, data, loading: false, error: false, loadedAt: Date.now() };
+    state.admin.contract = contractDraft(data);
+    state.admin.gyms = emptyPanel();
+    state.admin.overview = emptyPanel();
+    state.admin.charges = emptyPanel();
+    toast("Contrato guardado.");
+    render();
+  } catch (error) {
+    draft.saving = false;
+    toast(error.message, "error");
+    render();
+  }
+}
+
+async function markCharge(id, paid) {
+  try {
+    await api(`/api/admin/charges/${id}`, { method: "PATCH", body: JSON.stringify(paid ? { status: "pagado", paidOn: today() } : { status: "pendiente" }) });
+    toast(paid ? "Cobro marcado como pagado." : "El cobro vuelve a pendiente.");
+    reloadAdmin("charges", "gym", "gyms", "overview");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function generateFees() {
+  const month = state.admin.chargeMonth || today().slice(0, 7);
+  try {
+    const { created } = await api("/api/admin/charges/generate", { method: "POST", body: JSON.stringify({ month }) });
+    toast(created ? `Se emitieron ${created} fees de ${monthLabel(month)}.` : `Los fees de ${monthLabel(month)} ya estaban emitidos.`);
+    reloadAdmin("charges", "gyms", "overview");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function saveAdminCosts() {
+  const draft = state.admin.costs;
+  const items = Object.fromEntries(state.admin.overview.data.costCategories.map((category) => [category, draft.values[category] ?? ""]));
+  try {
+    await api("/api/admin/costs", { method: "PUT", body: JSON.stringify({ month: draft.month, items }) });
+    toast(`Costos de ${monthLabel(draft.month)} guardados.`);
+    reloadAdmin("overview");
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
 // ---------------------------------------------------------------- finances
 // The owner records what each member paid and the month's costs; the scorecard
 // reads them with what SETTA already knows. A figure without data says what to
@@ -1892,10 +2187,11 @@ function kpiValue(kpi, value = kpi.value) {
   return kpi.unit === "usd" ? money(value, 2) : percent(value);
 }
 
-function renderScorecard(data) {
+function renderScorecard(data, options = {}) {
   const met = data.kpis.filter((kpi) => kpi.met === true).length;
   const measured = data.kpis.filter((kpi) => kpi.met !== null).length;
-  const groups = PERSPECTIVES.map(([name, question]) => {
+  const groups = PERSPECTIVES.map(([name, defaultQuestion]) => {
+    const question = options.questions?.[name] || defaultQuestion;
     const rows = data.kpis.filter((kpi) => kpi.perspective === name).map((kpi) => {
       const status = kpi.met === null ? ["none", "Sin datos"] : kpi.met ? ["ok", "En meta"] : ["bad", "Bajo meta"];
       const target = kpi.target === null ? "—" : `${kpi.better === "higher" ? "≥" : "≤"} ${kpiValue(kpi, kpi.target)}`;
@@ -1910,9 +2206,9 @@ function renderScorecard(data) {
     return `<div class="kpi-group"><p class="section-label">${name.toUpperCase()}</p><p class="kpi-question">${question}</p>${rows}</div>`;
   }).join("");
   return `<section class="card scorecard-card">
-    <p class="section-label">BALANCED SCORECARD · ${monthLabel(data.referenceMonth).toUpperCase()}</p>
-    <h2>${measured ? `${met} de ${measured} indicadores en meta` : "Indicadores del gimnasio"}</h2>
-    <p class="muted">Se lee de abajo hacia arriba: un equipo que acompaña y socios con hábito hacen que los nuevos arranquen bien, eso sostiene la retención y la retención, los ingresos. Se mide el último mes completo.</p>
+    <p class="section-label">${options.label || "BALANCED SCORECARD"} · ${monthLabel(data.referenceMonth).toUpperCase()}</p>
+    <h2>${measured ? `${met} de ${measured} indicadores en meta` : "Indicadores"}</h2>
+    <p class="muted">${options.lead || "Se lee de abajo hacia arriba: un equipo que acompaña y socios con hábito hacen que los nuevos arranquen bien, eso sostiene la retención y la retención, los ingresos."} Se mide el último mes completo.</p>
     <div class="kpi-groups">${groups}</div>
   </section>`;
 }
@@ -2911,6 +3207,14 @@ function installEvents() {
       }
     } else if (data.assign) {
       searchAssignMembers(element.value);
+    } else if (data.contract) {
+      state.admin.contract[data.contract] = element.value;
+      if (data.contract === "declaredUsers" || data.contract === "status") render();
+    } else if (data.adminMonth !== undefined) {
+      if (/^\d{4}-\d{2}$/.test(element.value)) { state.admin.chargeMonth = element.value; render(); }
+    } else if (data.adminCost) {
+      if (data.adminCost === "month") { if (/^\d{4}-\d{2}$/.test(element.value)) { fillAdminCosts(element.value); render(); } }
+      else state.admin.costs.values[data.adminCost] = element.value;
     } else if (data.pay) {
       if (data.pay === "query") searchPayMember(element.value);
       else { state.payDraft[data.pay] = element.value; render(); }
@@ -3014,6 +3318,14 @@ function handleAction(element) {
   if (action === "gym-share-link") shareInviteLink();
   if (action === "gym-select") { selectGym(Number(element.dataset.gymId)); render(); }
   if (action === "gym-filter") { state.gymFilter = element.dataset.filter; state.gymMembers = emptyMembers(); render(); }
+  if (action === "admin-retry") { for (const part of ["overview", "gyms", "charges", "gym"]) if (state.admin[part].error) state.admin[part] = emptyPanel(); render(); }
+  if (action === "admin-gym-open") { state.admin.gymId = Number(element.dataset.gymId); state.admin.gym = emptyPanel(); render(); window.scrollTo(0, 0); }
+  if (action === "admin-gym-close") { state.admin.gymId = null; render(); }
+  if (action === "admin-contract-save") saveContract();
+  if (action === "admin-charge-paid") markCharge(Number(element.dataset.chargeId), true);
+  if (action === "admin-charge-unpaid") markCharge(Number(element.dataset.chargeId), false);
+  if (action === "admin-charges-generate") generateFees();
+  if (action === "admin-costs-save") saveAdminCosts();
   if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }
   if (action === "finance-retry") reloadFinance();
   if (action === "finance-risk") { state.gymView = "panel"; state.gymFilter = "risk"; state.gymMembers = emptyMembers(); render(); }
@@ -3072,7 +3384,7 @@ function handleAction(element) {
   if (action === "calendar-back") { state.calendarDirection = "none"; state.modal = "calendar"; render(); }
   if (action === "agenda-select-day") { state.calendarSelectedDate = element.dataset.date; render(); }
   if (action === "calendar-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = element.dataset.id; state.modal = null; state.tab = "progress"; render(); window.scrollTo({ top:0, behavior:"smooth" }); }
-  if (action === "tab") { state.tab = element.dataset.tab; if (state.tab === "progress") state.progressSessionId = null; if (state.tab === "gym") refreshGymIfStale(); render(); }
+  if (action === "tab") { state.tab = element.dataset.tab; if (state.tab.startsWith("admin-")) state.admin.gymId = null; if (state.tab === "progress") state.progressSessionId = null; if (state.tab === "gym") refreshGymIfStale(); render(); }
   if (action === "select-rir-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = null; render(); }
   if (action === "progress-latest") { state.progressSessionId = null; render(); }
   if (action === "new-workout") startNewWorkout();
@@ -3222,6 +3534,9 @@ async function logout() {
   state.brandDraft = null;
   state.gymAssign = null;
   state.assignedRoutines = [];
+  state.finance = emptyPanel();
+  state.admin = emptyAdmin();
+  state.tab = "dashboard";
   state.modal = null;
   state.authMode = "login";
   state.forgotSentTo = null;

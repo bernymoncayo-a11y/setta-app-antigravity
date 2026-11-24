@@ -29,7 +29,7 @@ if (!browserPath) throw new Error("No Chromium browser found. Set SETTA_BROWSER 
 function cleanup() {
   for (const sql of [
     "DELETE FROM gyms WHERE id IN (SELECT gm.gym_id FROM gym_members gm JOIN users u ON u.id = gm.user_id WHERE u.email LIKE 'local-gymui-%@example.test')",
-    "DELETE FROM users WHERE email LIKE 'local-gymui-%@example.test'",
+    "DELETE FROM users WHERE email LIKE 'local-gymui-%@example.test' OR email = 'local-admin-setta@example.test'",
   ]) {
     execFileSync(process.execPath, [`${REPO}/node_modules/wrangler/bin/wrangler.js`, "d1", "execute", "SETTA_DB", "--local", "--command", sql], { cwd: REPO, stdio: "ignore" });
   }
@@ -334,8 +334,33 @@ try {
   expect("con historial: el Coach pone el peso de la última vez", prepared.second.name === "Press de banca con barra" && JSON.stringify(prepared.second.sets) === JSON.stringify(["75x8x2", "75x8x2", "75x8x2"]) && /Repite el peso/.test(prepared.second.note), `${prepared.second.sets.join(" , ")} · ${prepared.second.note}`);
   expect("se guarda como una sesión normal", /Fuerza A confirmado: 7 series/.test(finished.toast) && finished.saved === "Fuerza A:7", `${finished.toast} · ${finished.saved}`);
 
+  // 8. SETTA's administration: its own account sees only the business, never the training app.
+  await evaluate(`await fetch("/api/auth/logout", { method: "POST" }); await fetch("/api/auth/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(${JSON.stringify({ ...owner, email: "local-admin-setta@example.test", displayName: "Equipo SETTA" })}) });`);
+  await go(APP);
+  const adminView = JSON.parse(await evaluate(`
+    await sleep(1200);
+    const out = { tabs: [...document.querySelectorAll(".mobile-nav button")].map((button) => button.textContent.trim()), chip: text(".gym-chip"), record: Boolean(document.querySelector("[data-action=new-workout]")), modal: Boolean(document.querySelector(".modal")), kpis: document.querySelectorAll(".kpi-row").length, title: text(".page-title") };
+    document.querySelector(".mobile-nav [data-tab=admin-gyms]").click();
+    await sleep(1200);
+    const row = [...document.querySelectorAll(".admin-gym-row")].find((item) => item.textContent.includes(${JSON.stringify(gym.name)}));
+    out.listed = Boolean(row);
+    row?.click();
+    await sleep(1200);
+    out.detail = text(".page-title");
+    const type = (element, value) => { element.focus(); element.value = value; element.dispatchEvent(new Event("input", { bubbles: true })); };
+    type(document.querySelector("[data-contract=declaredUsers]"), "4000");
+    await sleep(200);
+    out.tier = text(".page-head ~ .card .muted b") || [...document.querySelectorAll(".card .muted")].map((node) => node.textContent).find((t) => t.includes("Tramo"));
+    out.fatal = document.body.innerText.includes("Necesitamos recargar");
+    return JSON.stringify(out);
+  `));
+  await shot("12-administracion");
+  expect("el administrador solo ve la administración", JSON.stringify(adminView.tabs) === JSON.stringify(["Resumen", "Gimnasios", "Cobros", "Costos"]) && !adminView.record && !adminView.modal && adminView.chip === "Administración SETTA", JSON.stringify(adminView));
+  expect("el resumen muestra el scorecard de SETTA", adminView.kpis === 8 && adminView.title === "Resumen", adminView.kpis);
+  expect("el detalle del gimnasio calcula el tramo del contrato", adminView.listed && adminView.detail === "Gimnasio" && /800/.test(adminView.tier || ""), adminView.tier);
+
   const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));
-  expect("sin pantalla de error ni errores en consola", !saved.fatal && !finished.fatal && errors.length === 0, errors.join(" || "));
+  expect("sin pantalla de error ni errores en consola", !saved.fatal && !finished.fatal && !adminView.fatal && errors.length === 0, errors.join(" || "));
 } finally {
   socket.close();
   browser.kill();

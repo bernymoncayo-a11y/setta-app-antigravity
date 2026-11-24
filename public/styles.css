@@ -461,6 +461,16 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .expense-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-3); }
 .expense-card > .btn { margin-top: var(--space-4); }
 .record-value .is-pending { color: var(--color-danger); }
+/* SETTA administration. */
+.churn-chart .cost-line { fill: none; stroke: var(--color-danger); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.admin-table .money-row { grid-template-columns: 1.2fr .8fr repeat(4, minmax(0, 1fr)); }
+.money-row .is-negative { color: var(--color-danger); }
+.admin-gym-list { gap: var(--space-2); }
+.admin-gym-row { width: 100%; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.admin-gym-row small { display: block; margin-top: 2px; color: var(--color-text-3); font-size: var(--text-caption); line-height: 1.45; }
+.admin-gym-row .is-pending { color: var(--color-danger); font-weight: 700; }
+.admin-gym-row .kpi-status { flex: none; }
+.admin-back { margin-bottom: var(--space-3); }
 .record-value { flex: none; text-align: right; }
 .record-value strong { font-variant-numeric: tabular-nums; }
 .list-item .record-value small { color: var(--color-accent); font-weight: 700; }

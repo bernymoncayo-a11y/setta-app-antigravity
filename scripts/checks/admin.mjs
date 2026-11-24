@@ -1,0 +1,135 @@
+// Check of SETTA's administration against `wrangler dev` + the local D1,
+// through the API only. `npm run dev` passes SETTA_ADMIN_EMAILS with the
+// admin account used here. Only that account reaches /api/admin; contracts,
+// charges and costs give the right MRR, churn, collection and coverage; and a
+// gym's members only ever appear as counts.
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const BASE = (process.env.SETTA_URL || "http://127.0.0.1:8787").replace(/\/$/, "");
+const REPO = fileURLToPath(new URL("../..", import.meta.url));
+const WRANGLER = `${REPO}/node_modules/wrangler/bin/wrangler.js`;
+const RUN = `${Date.now()}-${randomBytes(3).toString("hex")}`;
+const ADMIN_EMAIL = "local-admin-setta@example.test";
+
+function d1(sql) {
+  execFileSync(process.execPath, [WRANGLER, "d1", "execute", "SETTA_DB", "--local", "--json", "--command", sql], {
+    cwd: REPO, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function cleanup() {
+  d1(`DELETE FROM gyms WHERE id IN (SELECT gm.gym_id FROM gym_members gm JOIN users u ON u.id = gm.user_id WHERE u.email LIKE 'local-adm-%@example.test')`);
+  d1(`DELETE FROM users WHERE email LIKE 'local-adm-%@example.test' OR email = '${ADMIN_EMAIL}'`);
+  d1("DELETE FROM setta_costs");
+}
+
+let failures = 0;
+const expect = (label, ok, detail = "") => {
+  if (!ok) failures += 1;
+  console.log(`${ok ? "OK   " : "FALLA"} ${label}${detail !== "" ? ` -> ${detail}` : ""}`);
+};
+
+async function account(name, email = `local-adm-${name.toLowerCase()}-${RUN}@example.test`) {
+  const response = await fetch(`${BASE}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, displayName: `Prueba ${name}`, password: randomBytes(18).toString("base64url") }),
+  });
+  if (response.status !== 201) throw new Error(`register ${name} -> ${response.status}`);
+  const cookie = response.headers.getSetCookie()[0].split(";")[0];
+  const { user } = await response.json();
+  const call = async (path, method = "GET", body) => {
+    const reply = await fetch(`${BASE}${path}`, {
+      method,
+      headers: { Cookie: cookie, Connection: "close", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: reply.status, data: await reply.json().catch(() => ({})) };
+  };
+  return { name, id: user.id, call };
+}
+
+const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Guayaquil" }).format(new Date());
+const month = (delta) => {
+  const [y, m] = today.slice(0, 7).split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+};
+const workout = (date) => ({
+  name: "Fuerza", workoutDate: date, durationMinutes: 45, saveToken: `adm-${RUN}-${randomBytes(4).toString("hex")}`,
+  sets: [{ exercise: "Press banca", exerciseSlug: "press-banca-barra", muscleGroup: "Pecho", weight: 50, reps: 8, rir: 2 }],
+});
+
+cleanup();
+try {
+  const admin = await account("Admin", ADMIN_EMAIL);
+  const [owner, owner2, ana, beto] = await Promise.all(["Owner", "Owner2", "Ana", "Beto"].map((name) => account(name)));
+  const gym = (await owner.call("/api/gyms", "POST", { name: `Local Cliente ${RUN}` })).data.gym;
+  const gym2 = (await owner2.call("/api/gyms", "POST", { name: `Local Piloto ${RUN}` })).data.gym;
+  for (const person of [ana, beto]) await person.call("/api/gyms/join", "POST", { code: gym.inviteCode });
+  d1(`UPDATE gym_members SET joined_at = '${month(-2)}-03 10:00:00' WHERE gym_id = ${gym.id}`);
+  await ana.call("/api/workouts", "POST", workout(`${month(-1)}-05`));
+  await ana.call("/api/workouts", "POST", workout(`${month(-2)}-05`));
+
+  // Who sees the administration.
+  expect("el administrador se reconoce en /me", (await admin.call("/api/auth/me")).data.user?.isAdmin === true);
+  expect("un dueño no es administrador", (await owner.call("/api/auth/me")).data.user?.isAdmin === false);
+  expect("un dueño no entra a la administración", (await owner.call("/api/admin/overview")).status === 403);
+  expect("un socio no entra a la administración", (await ana.call("/api/admin/gyms")).status === 403);
+  expect("un dueño no cambia contratos", (await owner.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "activo", declaredUsers: 100, startDate: today })).status === 403);
+  expect("sin sesión no hay administración", (await fetch(`${BASE}/api/admin/overview`)).status === 401);
+
+  const list = await admin.call("/api/admin/gyms");
+  const listed = list.data.gyms?.find((g) => g.id === gym.id);
+  expect("el administrador ve todos los gimnasios", list.status === 200 && listed && list.data.gyms.some((g) => g.id === gym2.id));
+  expect("del gimnasio llegan cifras, no socios", listed.members === 2 && listed.ownerName === "Prueba Owner" && !JSON.stringify(list.data).includes("Prueba Ana"), JSON.stringify(listed));
+
+  // Contracts.
+  expect("piloto sin fecha rechazado", (await admin.call(`/api/admin/gyms/${gym2.id}/contract`, "PUT", { status: "piloto", declaredUsers: 3000 })).status === 400);
+  expect("activo sin fecha de pago rechazado", (await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "activo", declaredUsers: 7000 })).status === 400);
+  const pilot = await admin.call(`/api/admin/gyms/${gym2.id}/contract`, "PUT", { status: "piloto", declaredUsers: 3000, city: "Quito", pilotStart: `${month(-3)}-01` });
+  expect("piloto con su tramo de precio", pilot.status === 200 && pilot.data.contract.license === 800 && pilot.data.contract.fee === 150, JSON.stringify(pilot.data.contract));
+  const active = await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "activo", declaredUsers: 7000, city: "Quito", pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01` });
+  expect("activo: tramo de 6.001 a 9.000", active.status === 200 && active.data.contract.license === 1150 && active.data.contract.fee === 200, JSON.stringify(active.data.contract));
+  expect("emite la licencia en el mes de inicio", active.data.charges.some((c) => c.concept === "licencia" && c.period === month(-2) && c.amount === 1150));
+  expect("guardar otra vez no duplica la licencia", (await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "activo", declaredUsers: 7000, pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01` })).data.charges.filter((c) => c.concept === "licencia").length === 1);
+
+  // Charges.
+  const fees = await admin.call("/api/admin/charges/generate", "POST", { month: month(-1) });
+  expect("emite el fee del mes a quien paga", fees.status === 200 && fees.data.created === 1, JSON.stringify(fees.data));
+  expect("no lo duplica", (await admin.call("/api/admin/charges/generate", "POST", { month: month(-1) })).data.created === 0);
+  expect("un piloto no recibe fee", (await admin.call(`/api/admin/gyms/${gym2.id}`)).data.charges.length === 0);
+  const pending = (await admin.call("/api/admin/charges?status=pendiente")).data.charges.filter((c) => c.gymId === gym.id);
+  expect("cobros pendientes con el nombre del gimnasio", pending.length === 2 && pending.every((c) => c.gymName === gym.name));
+  const fee = pending.find((c) => c.concept === "fee");
+  expect("fecha de pago obligatoria", (await admin.call(`/api/admin/charges/${fee.id}`, "PATCH", { status: "pagado" })).status === 400);
+  expect("marcar pagado", (await admin.call(`/api/admin/charges/${fee.id}`, "PATCH", { status: "pagado", paidOn: `${month(-1)}-10` })).status === 200);
+
+  // Costs and the scorecard.
+  expect("categoría de costo inválida", (await admin.call("/api/admin/costs", "PUT", { month: month(-1), items: { yates: "1" } })).status === 400);
+  expect("costos del mes", (await admin.call("/api/admin/costs", "PUT", { month: month(-1), items: { nomina: "100", infraestructura: "60,00" } })).status === 200);
+  const overview = (await admin.call("/api/admin/overview")).data;
+  const last = overview.months.find((m) => m.month === month(-1));
+  const kpi = (id) => overview.kpis.find((k) => k.id === id);
+  expect("MRR = fee de los que pagan", last.mrr === 200 && overview.totals.mrr === 200, last.mrr);
+  expect("gimnasios pagando y en piloto", last.payingGyms === 1 && last.pilotGyms === 1, `${last.payingGyms} · ${last.pilotGyms}`);
+  expect("cobranza del mes", last.collection === 1 && kpi("collection").value === 1);
+  expect("cobertura = MRR ÷ costos", kpi("coverage").value === 200 / 160 && kpi("coverage").met === true, kpi("coverage").value);
+  expect("resultado = cobrado − costos", last.result === 40, last.result);
+  expect("uso: socios activos del cliente", last.activeUsers === 1 && last.declaredUsers === 10000, `${last.activeUsers} · ${last.declaredUsers}`);
+  expect("conversión de pilotos: 1 de 1 terminado", kpi("conversion").value === 1, kpi("conversion").count);
+  expect("cada meta dice de dónde sale", overview.kpis.every((k) => k.basis && k.note));
+
+  // A cancellation shows up as churn the month it happens.
+  await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "cancelado", declaredUsers: 7000, pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01`, endDate: `${month(-1)}-20` });
+  const after = (await admin.call("/api/admin/overview")).data;
+  expect("churn de gimnasios del mes", after.kpis.find((k) => k.id === "churn").value === 1, after.kpis.find((k) => k.id === "churn").value);
+  expect("quien cancela ya no suma MRR hoy", after.totals.mrr === 0 && after.totals.payingGyms === 0);
+  expect("borrar un cobro", (await admin.call(`/api/admin/charges/${fee.id}`, "DELETE")).status === 200);
+} finally {
+  cleanup();
+}
+
+console.log(failures ? `RESULTADO: ${failures} caso(s) fallan` : "RESULTADO: todos los casos pasan");
+process.exit(failures ? 1 : 0);
