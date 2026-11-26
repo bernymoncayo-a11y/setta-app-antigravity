@@ -1849,7 +1849,7 @@ const SETTA_COST_LABELS = { nomina: "Nómina sin ventas (con IESS y beneficios)"
 const SETTA_COST_REFERENCE = { nomina: 3542.54, ventas: 1276.67, infraestructura: 31, marketing: 300 };
 
 function emptyAdmin() {
-  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null };
+  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null };
 }
 
 // ---------------------------------------------------------------- line charts
@@ -1963,7 +1963,7 @@ function adminStatus(panel, label) {
 function renderAdmin() {
   const titles = {
     "admin-summary": ["Resumen", "Cómo va SETTA como empresa: clientes, ingreso recurrente, costos y su Balanced Scorecard."],
-    "admin-forecast": ["Proyección", "El histórico de SETTA y lo que se espera para los próximos 12 meses, con tres modelos y la meta de ventas."],
+    "admin-forecast": ["Proyección", "Cuántos gimnasios adoptarán SETTA en los próximos 12 meses según el modelo de difusión de Bass, y lo que eso significa en ingresos y en la meta de ventas."],
     "admin-gyms": ["Gimnasios", "Todos los gimnasios que usan SETTA, su contrato y cuánto usan la app."],
     "admin-charges": ["Cobros", "Licencias y fees de mantenimiento que SETTA cobra a cada gimnasio."],
     "admin-costs": ["Costos", "Lo que le cuesta a SETTA operar cada mes."],
@@ -2022,75 +2022,121 @@ function renderAdminSummary() {
   return tiles + scorecard + chart + table;
 }
 
-// Each model keeps its color in every chart, card and table of the forecast.
-const MODEL_CLASSES = { linear: "s-1", holt: "s-2", funnel: "s-3" };
+// Each Bass scenario keeps its color in every chart, card and table of the forecast.
+const SCENARIO_CLASSES = { conservador: "s-2", base: "s-1", optimista: "s-3" };
+const COMPARISON_CLASSES = { linear: "s-1", holt: "s-2", funnel: "s-3" };
+
+function marketDraft(data) {
+  return Object.fromEntries(data.bass.market.map((row) => [row.scenario, { gyms: row.gyms === null ? "" : String(row.gyms), basis: row.basis || "" }]));
+}
+
+function renderMarketCard(data) {
+  if (!state.admin.market) state.admin.market = marketDraft(data);
+  const draft = state.admin.market;
+  const rows = data.bass.market.map((row) => `<div class="market-row">
+      <span class="scenario-tag"><i class="lc-swatch ${SCENARIO_CLASSES[row.scenario]}"></i>${row.label}</span>
+      <label class="field">Gimnasios (m)<input data-market="${row.scenario}:gyms" inputmode="numeric" value="${escapeHtml(draft[row.scenario].gyms)}" placeholder="${row.scenario === "conservador" ? data.bass.pilots : ""}" /></label>
+      <label class="field">De dónde sale<input data-market="${row.scenario}:basis" maxlength="160" value="${escapeHtml(draft[row.scenario].basis)}" placeholder="Ej.: gimnasios contactados en el año 1" /></label>
+    </div>`).join("");
+  return `<section class="card market-card"><p class="section-label">TAMAÑO DEL MERCADO (m)</p><h2>Cuántos gimnasios pueden llegar a usar SETTA</h2>
+    <p class="muted">Con solo ${data.bass.adopted} gimnasios que ya pagan, los datos todavía no dicen cuál es el mercado: el error del ajuste es casi el mismo con cualquier m. Por eso cada escenario toma un tamaño del embudo comercial y Bass ajusta p y q con ese tamaño. Hoy hay ${data.bass.pilots} gimnasios que hicieron piloto.</p>
+    <div class="market-grid">${rows}</div>
+    <button class="btn full" data-action="admin-market-save">Guardar tamaños del mercado</button></section>`;
+}
 
 function renderAdminForecast() {
   const data = adminData("forecast", "/api/admin/forecast");
   if (!data) return adminStatus(state.admin.forecast, "la proyección");
   const history = data.history;
   const ref = history[history.length - 1];
-  const months = [...history.map((row) => row.month), ...data.future];
   const at = history.length - 1;
-  const pad = (list) => [...Array(at).fill(null), ref.mrr, ...list];
-  const models = data.models;
+  const months = [...history.map((row) => row.month), ...data.future];
   const goal = data.goal;
-  const ordered = ["Conservador", "Base", "Optimista"].map((name) => models.find((m) => m.scenario === name));
-  const lowEnd = Math.min(...models.map((m) => m.endMrr));
-  const highEnd = Math.max(...models.map((m) => m.endMrr));
+  const goalPct = Math.round((goal.factor - 1) * 100);
   const lastFuture = data.future[data.future.length - 1];
-  const gymsNeeded = data.averageFee && data.costsAhead ? Math.ceil(data.costsAhead / data.averageFee) : null;
-  const met = models.filter((m) => m.meetsGoal).length;
-  const fmtShort = (v) => (Math.abs(v) >= 10000 ? `$${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(v / 1000)} mil` : money(v));
+  const models = data.models.filter((m) => !m.error);
+  const broken = data.models.filter((m) => m.error);
+  const cls = (m) => SCENARIO_CLASSES[m.key];
   const number1 = (v) => new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(v);
+  const decimals = (v, digits) => new Intl.NumberFormat("es-EC", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+  const fmtShort = (v) => (Math.abs(v) >= 10000 ? `$${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(v / 1000)} mil` : money(v));
+  const gymsNeeded = data.averageFee && data.costsAhead ? Math.ceil(data.costsAhead / data.averageFee) : null;
 
+  const explainer = `<section class="card bass-card"><p class="section-label">MODELO DE DIFUSIÓN DE BASS</p><h2>Cómo se riega SETTA entre los gimnasios</h2>
+    <p class="muted">Bass predice cuántos gimnasios adoptan SETTA cada mes. Unos lo adoptan por su cuenta (innovadores) y otros porque ven que otros gimnasios ya lo usan (imitadores). Mientras más gimnasios lo usan, más rápido se suman los demás, hasta que el mercado se llena.</p>
+    <div class="bass-formula" aria-label="Gimnasios nuevos del mes igual a p más q por N sobre m, por m menos N">
+      <span>Gimnasios nuevos del mes</span><b>=</b><span>(<em class="is-p">p</em> + <em class="is-q">q</em> × N ÷ <em class="is-m">m</em>) × (<em class="is-m">m</em> − N)</span>
+    </div>
+    <dl class="bass-terms">
+      <div><dt class="is-p">p · innovación</dt><dd>Parte del mercado que adopta sola cada mes, por ventas y marketing.</dd></div>
+      <div><dt class="is-q">q · imitación</dt><dd>Cuánto empuja cada gimnasio que ya usa SETTA a que otros se sumen (boca a boca, referidos).</dd></div>
+      <div><dt class="is-m">m · mercado</dt><dd>Gimnasios que en total pueden llegar a usar SETTA.</dd></div>
+      <div><dt>N</dt><dd>Gimnasios que ya adoptaron: hoy ${data.bass.adopted}, contando a los que pagaron y cancelaron.</dd></div>
+    </dl>
+    <p class="chart-note">Cada gimnasio nuevo paga la licencia promedio (${money(data.averageLicense)}) y suma el fee promedio (${money(data.averageFee)}) al MRR; cada mes cancela el ${percent(data.bass.churn)} de los que pagan, como en el año 1.</p>
+  </section>`;
+
+  if (!models.length) {
+    return `${explainer}${broken.map((m) => `<div class="notice warning">${escapeHtml(m.scenario)}: ${escapeHtml(m.error)}</div>`).join("")}
+      <div class="notice">Escribe el tamaño del mercado de cada escenario para ver la proyección.</div>${renderMarketCard(data)}`;
+  }
+
+  const ends = models.map((m) => m.endMrr);
+  const breakevens = models.filter((m) => m.breakeven).map((m) => m.breakeven).sort();
+  const met = models.filter((m) => m.meetsGoal).length;
   const tiles = `<section class="card gym-stats-card"><p class="section-label">EN UNA MIRADA · BASE ${monthLabel(data.referenceMonth).toUpperCase()}</p><h2>De dónde parte SETTA y a dónde va</h2>
     <div class="gym-stats">
-      <div><small>MRR DE ${monthLabel(data.referenceMonth).toUpperCase()}</small><strong>${money(ref.mrr)}</strong><span>${ref.payingGyms} gimnasios pagando · ${ref.pilotGyms} en piloto</span></div>
-      <div><small>MRR EN ${monthLabel(lastFuture).toUpperCase()}</small><strong>${money(lowEnd)}–${money(highEnd).replace("US$", "").trim()}</strong><span>entre los 3 escenarios</span></div>
-      <div class="${met === models.length ? "is-good" : ""}"><small>META DE VENTAS +${Math.round((goal.factor - 1) * 100)} %</small><strong>${fmtShort(goal.target)}</strong><span>${met} de 3 escenarios la alcanzan · año pasado ${fmtShort(goal.lastYearSales)}</span></div>
-      <div class="${models.some((m) => m.breakeven) ? "is-good" : "is-risk"}"><small>PUNTO DE EQUILIBRIO</small><strong>${models.some((m) => m.breakeven) ? monthLabel(models.filter((m) => m.breakeven).map((m) => m.breakeven).sort()[0]) : "Aún no"}</strong><span>${data.costsAhead ? `costos de ${money(data.costsAhead)}/mes${gymsNeeded ? ` = unos ${gymsNeeded} gimnasios pagando` : ""}` : "registra los costos"}</span></div>
+      <div><small>MRR DE ${monthLabel(data.referenceMonth).toUpperCase()}</small><strong>${money(ref.mrr)}</strong><span>${ref.payingGyms} gimnasios pagando · ${data.bass.adopted} adoptaron desde el inicio</span></div>
+      <div><small>MRR EN ${monthLabel(lastFuture).toUpperCase()}</small><strong>${money(Math.min(...ends))}–${money(Math.max(...ends))}</strong><span>entre los ${models.length} escenarios de Bass</span></div>
+      <div class="${met === models.length ? "is-good" : ""}"><small>META DE VENTAS +${goalPct} %</small><strong>${fmtShort(goal.target)}</strong><span>${met} de ${models.length} escenarios la alcanzan · año pasado ${fmtShort(goal.lastYearSales)}</span></div>
+      <div class="${breakevens.length ? "is-good" : "is-risk"}"><small>PUNTO DE EQUILIBRIO</small><strong>${breakevens.length ? monthLabel(breakevens[0]) : "Aún no"}</strong><span>${data.costsAhead ? `costos de ${money(data.costsAhead)}/mes${gymsNeeded ? ` = unos ${gymsNeeded} gimnasios pagando` : ""}` : "registra los costos"}</span></div>
     </div></section>`;
 
-  const cards = ordered.map((m) => {
-    const cls = MODEL_CLASSES[m.id];
-    const best = data.bestModel === m.id;
-    return `<article class="scenario ${cls}" data-key="scenario:${m.id}">
-      <header><span class="scenario-tag"><i class="lc-swatch ${cls}"></i>${m.scenario}</span>${best ? '<span class="kpi-status is-ok">Mejor en la prueba</span>' : ""}</header>
-      <h3>${escapeHtml(m.name)}</h3>
-      <div class="scenario-figure"><small>MRR en ${monthLabel(lastFuture)}</small><strong>${money(m.endMrr)}</strong><span>${number1(m.endClients)} gimnasios pagando</span></div>
+  const adoptionChart = lineChart({
+    id: "bass-adoption", label: "Gimnasios nuevos por mes: reales y según Bass", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
+    series: [
+      { label: "Gimnasios nuevos (reales)", cls: "s-real", values: [...history.map((row) => row.adopters), ...data.future.map(() => null)] },
+      ...models.map((m) => ({ label: `${m.scenario} · m = ${m.market}`, cls: cls(m), dashed: true, values: [...m.fitted, ...m.months.map((row) => row.adopters)] })),
+    ],
+    note: "A la izquierda de «Hoy», la curva punteada es el ajuste de Bass a los gimnasios que empezaron a pagar cada mes; a la derecha, su proyección. La campana sube por imitación y baja cuando el mercado se va llenando.",
+  });
+
+  const mrrChart = lineChart({
+    id: "bass-mrr", label: "MRR histórico y proyectado con Bass", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg",
+    series: [
+      { label: "MRR real", cls: "s-real", values: [...history.map((row) => row.mrr), ...data.future.map(() => null)] },
+      ...models.map((m) => ({ label: `Bass · ${m.scenario}`, cls: cls(m), dashed: true, values: [...Array(at).fill(null), ref.mrr, ...m.months.map((row) => row.mrr)], tipSkip: [at] })),
+      { label: "Costos", cls: "s-ref", dashed: true, values: [...history.map((row) => row.costs), ...data.future.map(() => data.costsAhead)] },
+    ],
+    note: `MRR = gimnasios que pagan × fee promedio. Los costos futuros se asumen iguales a los de ${monthLabel(data.referenceMonth)}.`,
+  });
+
+  const best = data.bestModel;
+  const cards = models.map((m) => `<article class="scenario ${cls(m)}" data-key="scenario:${m.id}">
+      <header><span class="scenario-tag"><i class="lc-swatch ${cls(m)}"></i>${m.scenario}</span><span class="market-pill">m = ${m.market} gimnasios</span></header>
+      <h3>${escapeHtml(m.basis || "Tamaño del mercado sin fuente")}</h3>
+      <div class="scenario-figure"><small>MRR en ${monthLabel(lastFuture)}</small><strong>${money(m.endMrr)}</strong><span>${number1(m.endClients)} gimnasios pagando · ${number1(m.newGyms)} nuevos en 12 meses</span></div>
       <dl>
+        <div><dt>p (innovación) · q (imitación)</dt><dd>${decimals(m.params.p, 4)} · ${decimals(m.params.q, 2)}</dd></div>
+        <div><dt>Pico de adopción</dt><dd>${m.peakMonth ? monthLabel(m.peakMonth) : `después de ${monthLabel(lastFuture)}`}</dd></div>
         <div><dt>Ventas del año</dt><dd>${money(m.sales)}</dd></div>
         <div><dt>vs. año pasado</dt><dd class="${m.growth >= goal.factor - 1 ? "is-up" : "is-down"}">${m.growth === null ? "—" : `${m.growth >= 0 ? "+" : ""}${percent(m.growth)}`}</dd></div>
-        <div><dt>Meta +${Math.round((goal.factor - 1) * 100)} %</dt><dd>${m.meetsGoal === null ? "—" : m.meetsGoal ? "Cumple" : "No cumple"}</dd></div>
+        <div><dt>Meta +${goalPct} %</dt><dd>${m.meetsGoal === null ? "—" : m.meetsGoal ? "Cumple" : "No cumple"}</dd></div>
         <div><dt>Equilibrio</dt><dd>${m.breakeven ? monthLabel(m.breakeven) : "No en 12 meses"}</dd></div>
         <div><dt>Error en la prueba (MAPE)</dt><dd>${m.mape === null ? "—" : percent(m.mape)}</dd></div>
       </dl>
-      <p class="scenario-method">${escapeHtml(m.method)}</p>
-    </article>`;
-  }).join("");
+    </article>`).join("");
 
-  const mrrChart = lineChart({
-    id: "forecast-mrr", label: "MRR histórico y proyectado con tres modelos", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg",
-    series: [
-      { label: "MRR real", cls: "s-real", values: [...history.map((row) => row.mrr), ...data.future.map(() => null)] },
-      ...models.map((m) => ({ label: m.name, cls: MODEL_CLASSES[m.id], dashed: true, values: pad(m.months.map((row) => row.mrr)), tipSkip: [at] })),
-      { label: "Costos", cls: "s-ref", dashed: true, values: [...history.map((row) => row.costs), ...data.future.map(() => data.costsAhead)] },
-    ],
-    note: `A la izquierda de «Hoy», lo que pasó; a la derecha, lo que proyecta cada modelo. Los costos futuros se asumen iguales a los de ${monthLabel(data.referenceMonth)}.`,
-  });
-
-  // Cumulative sales of the next 12 months against the goal and against the last 12 months.
   const cumulative = (list) => list.reduce((out, v) => [...out, (out[out.length - 1] || 0) + v], []);
   const lastYear = history.slice(-12);
   const salesChart = lineChart({
-    id: "forecast-sales", label: "Ventas acumuladas del próximo año frente a la meta", months: data.future, height: "md",
+    id: "bass-sales", label: "Ventas acumuladas del próximo año frente a la meta", months: data.future, height: "md",
     series: [
       { label: "Año pasado (mismo mes, un año antes)", cls: "s-real", values: cumulative(lastYear.map((row) => row.billed)) },
-      ...models.map((m) => ({ label: m.name, cls: MODEL_CLASSES[m.id], values: cumulative(m.months.map((row) => row.mrr + row.licenses)) })),
-      { label: `Meta +${Math.round((goal.factor - 1) * 100)} %`, cls: "s-goal", dashed: true, values: data.future.map((_, i) => (goal.target * (i + 1)) / data.future.length) },
+      ...models.map((m) => ({ label: `Bass · ${m.scenario}`, cls: cls(m), values: cumulative(m.months.map((row) => row.mrr + row.licenses)) })),
+      { label: `Meta +${goalPct} %`, cls: "s-goal", dashed: true, values: data.future.map((_, i) => (goal.target * (i + 1)) / data.future.length) },
     ],
-    note: `Ventas = licencias + fees facturados. La meta es vender ${percent(goal.factor - 1)} más que en los últimos 12 meses (${money(goal.lastYearSales)} → ${money(goal.target)}); la línea de la meta reparte ese total en partes iguales por mes. «Año pasado» acumula lo vendido de ${monthLabel(goal.from)} a ${monthLabel(goal.to)}, cada mes debajo del mismo mes de este año.`,
+    note: `Ventas = licencias de los gimnasios nuevos + fees. La meta es vender ${goalPct} % más que en los últimos 12 meses (${money(goal.lastYearSales)} → ${money(goal.target)}), repartida en partes iguales por mes. «Año pasado» acumula lo vendido de ${monthLabel(goal.from)} a ${monthLabel(goal.to)}.`,
   });
 
   const bt = data.backtest;
@@ -2098,49 +2144,64 @@ function renderAdminForecast() {
     const tail = history.slice(Math.max(0, history.findIndex((row) => row.month === bt.cut) - 5));
     const cutAt = tail.findIndex((row) => row.month === bt.cut);
     const cutValue = tail[cutAt].mrr;
-    return `<section class="card chart-card"><p class="section-label">¿QUÉ TAN CONFIABLE ES CADA MODELO?</p><h2>Prueba hacia atrás</h2>
-      <p class="muted">Se le dieron a cada modelo solo los datos hasta ${monthLabel(bt.cut)} y se le pidió predecir ${bt.months.map(monthLabel).join(", ")}, que ya pasaron. El MAPE es el error promedio contra lo que de verdad pasó: mientras más bajo, más confiable.</p>
+    return `<section class="card chart-card"><p class="section-label">¿QUÉ TAN CONFIABLE ES?</p><h2>Prueba hacia atrás</h2>
+      <p class="muted">Bass recibió solo los datos hasta ${monthLabel(bt.cut)} y predijo ${bt.months.map(monthLabel).join(", ")}, que ya pasaron. En junio y julio entraron 5 gimnasios: Bass lo leyó como el despegue de la curva y sobreestimó los meses siguientes, que fueron más lentos. Con tan pocos gimnasios, un mes bueno o malo mueve mucho el ajuste.</p>
       ${lineChart({
-        id: "forecast-backtest", label: "Prueba hacia atrás: MRR real frente a lo que predijo cada modelo", months: tail.map((row) => row.month), divider: cutAt, dividerLabel: `Corte · ${monthLabel(bt.cut)}`, height: "sm",
+        id: "bass-backtest", label: "Prueba hacia atrás: MRR real frente a Bass", months: tail.map((row) => row.month), divider: cutAt, dividerLabel: `Corte · ${monthLabel(bt.cut)}`, height: "sm",
         series: [
           { label: "MRR real", cls: "s-real", values: tail.map((row) => row.mrr) },
-          ...models.map((m) => ({ label: `${m.name} · MAPE ${m.mape === null ? "—" : percent(m.mape)}`, cls: MODEL_CLASSES[m.id], dashed: true,
+          ...models.map((m) => ({ label: `${m.scenario} · MAPE ${m.mape === null ? "—" : percent(m.mape)}`, cls: cls(m), dashed: true,
             values: [...Array(cutAt).fill(null), cutValue, ...(bt.predicted[m.id] || [])], tipSkip: [cutAt] })),
         ],
       })}</section>`;
   })() : "";
 
-  const funnel = models.find((m) => m.id === "funnel");
-  const holt = models.find((m) => m.id === "holt");
-  const linear = models.find((m) => m.id === "linear");
-  const p = funnel.params;
-  const assumptions = `<section class="card"><p class="section-label">SUPUESTOS</p><h2>De dónde sale cada número</h2>
-    <div class="assumptions">
-      <div><i class="lc-swatch s-1"></i><div><strong>Tendencia lineal</strong><p>El MRR sube en línea recta al ritmo de los meses con ingreso recurrente: ${linear.params ? `${money(linear.params.slope)} más por mes` : "sin datos suficientes"}. Simple y fácil de explicar.</p></div></div>
-      <div><i class="lc-swatch s-2"></i><div><strong>Holt amortiguado</strong><p>Da más peso a los últimos meses y frena la tendencia con el tiempo${holt.params ? ` (alfa ${number1(holt.params.alpha)}, beta ${number1(holt.params.beta)}, phi ${number1(holt.params.phi)}, elegidos por el menor error)` : ""}. Reacciona fuerte a un mes atípico.</p></div></div>
-      <div><i class="lc-swatch s-3"></i><div><strong>Embudo comercial</strong><p>Simula el negocio: ${number1(p.newPilots)} pilotos nuevos por mes (ritmo de los últimos 6 meses), ${percent(p.conversion)} convierte a pago, ${percent(p.churn)} de los clientes cancela cada mes, fee de ${money(p.fee)} y licencia de ${money(p.license)} en promedio. Los ${ref.pilotGyms} pilotos de hoy deciden en los próximos 3 meses.</p></div></div>
+  const all = [...models.map((m) => ({ ...m, swatch: cls(m), label: `Bass · ${m.scenario}` })), ...data.comparison.map((m) => ({ ...m, swatch: "s-ref", label: m.name }))];
+  const comparison = `<section class="card money-card"><p class="section-label">COMPARACIÓN</p><h2>Bass frente a los otros modelos</h2>
+    <p class="muted">Los modelos anteriores siguen aquí para comparar: tendencia lineal, Holt amortiguado y embudo comercial. Bass es el único que modela cómo se adopta SETTA en el mercado; los otros extienden la curva del MRR o el ritmo actual del embudo.</p>
+    <div class="money-table compare-table" role="table" aria-label="Comparación de modelos">
+      <div class="money-row money-head" role="row"><span role="columnheader">Modelo</span><span role="columnheader">MRR ${monthLabel(lastFuture)}</span><span role="columnheader">Ventas del año</span><span role="columnheader">Meta +${goalPct} %</span><span role="columnheader">MAPE</span></div>
+      ${all.map((m) => `<div class="money-row${m.id === best ? " is-best" : ""}" role="row"><span role="cell"><i class="lc-swatch ${m.swatch}"></i>${escapeHtml(m.label)}</span><span role="cell">${money(m.endMrr)}</span><span role="cell">${money(m.sales)}</span><span role="cell">${m.meetsGoal === null ? "—" : m.meetsGoal ? "Cumple" : "No"}</span><span role="cell">${m.mape === null || m.mape === undefined ? "—" : percent(m.mape)}</span></div>`).join("")}
     </div>
-    <p class="chart-note">Lineal y Holt solo proyectan el MRR; sus licencias salen de cuántos gimnasios nuevos implica ese crecimiento (crecimiento ÷ fee promedio × licencia promedio). Los tres modelos usan los datos reales de la app y dan lo mismo que la hoja Forecast del Excel.</p>
-  </section>`;
+    <p class="chart-note">MAPE: error promedio en la prueba hacia atrás (${bt.cut ? `datos hasta ${monthLabel(bt.cut)}` : "sin datos suficientes"}). ${best ? `El de menor error es ${escapeHtml(all.find((m) => m.id === best)?.label || "")}, pero solo mira 3 meses: Bass sirve para pensar el mercado a más largo plazo.` : ""}</p></section>`;
 
-  const table = `<section class="card money-card"><p class="section-label">MES A MES</p><h2>MRR proyectado por modelo</h2>
-    <div class="money-table forecast-table" role="table" aria-label="MRR proyectado por modelo y mes">
-      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span>${models.map((m) => `<span role="columnheader"><i class="lc-swatch ${MODEL_CLASSES[m.id]}"></i>${escapeHtml(m.name.split(" ")[0])}</span>`).join("")}<span role="columnheader">Costos</span></div>
-      ${data.future.map((month, i) => `<div class="money-row" role="row"><span role="cell">${monthLabel(month)}</span>${models.map((m) => `<span role="cell">${money(m.months[i].mrr)}</span>`).join("")}<span role="cell">${data.costsAhead === null ? "—" : money(data.costsAhead)}</span></div>`).join("")}
+  const table = `<section class="card money-card"><p class="section-label">MES A MES</p><h2>Proyección de Bass</h2>
+    <div class="money-table forecast-table" role="table" aria-label="Gimnasios nuevos y MRR por escenario de Bass">
+      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span>${models.map((m) => `<span role="columnheader"><i class="lc-swatch ${cls(m)}"></i>${m.scenario}</span>`).join("")}<span role="columnheader">Costos</span></div>
+      ${data.future.map((month, i) => `<div class="money-row" role="row"><span role="cell">${monthLabel(month)}</span>${models.map((m) => `<span role="cell">${money(m.months[i].mrr)}<small>+${number1(m.months[i].adopters)} gim.</small></span>`).join("")}<span role="cell">${data.costsAhead === null ? "—" : money(data.costsAhead)}</span></div>`).join("")}
       <div class="money-row money-total" role="row"><span role="cell">Ventas del año</span>${models.map((m) => `<span role="cell">${money(m.sales)}</span>`).join("")}<span role="cell">${data.costsAhead === null ? "—" : money(data.costsAhead * data.future.length)}</span></div>
     </div>
-    <p class="chart-note">Ventas del año = fees (MRR) + licencias de los gimnasios nuevos. La última columna es el costo de 12 meses al ritmo actual.</p></section>`;
+    <p class="chart-note">Cada celda: MRR del mes y gimnasios nuevos que Bass espera ese mes. Ventas del año = fees + licencias.</p></section>`;
 
   return `${tiles}
-    <section class="card chart-card"><p class="section-label">HISTÓRICO Y PROYECCIÓN · 12 MESES</p><h2>Ingreso recurrente (MRR)</h2>
-      <p class="muted">Los tres escenarios son los tres modelos de proyección, ordenados por lo que venden: conservador, base y optimista. ${models.some((m) => m.breakeven) ? "La línea de un modelo que cruza la de costos marca su punto de equilibrio." : `Ninguno alcanza los costos actuales en 12 meses${gymsNeeded ? `; para cubrirlos hacen falta unos ${gymsNeeded} gimnasios pagando` : ""}.`}</p>
-      ${mrrChart}</section>
+    ${explainer}
+    ${broken.map((m) => `<div class="notice warning">${escapeHtml(m.scenario)}: ${escapeHtml(m.error)}</div>`).join("")}
+    <section class="card chart-card"><p class="section-label">ADOPCIÓN · CURVA DE BASS</p><h2>Gimnasios nuevos por mes</h2>
+      <p class="muted">Lo que modela Bass: cuántos gimnasios empiezan a pagar cada mes. Con un mercado más grande, la curva sigue subiendo más tiempo.</p>
+      ${adoptionChart}</section>
     <section class="scenarios">${cards}</section>
-    <section class="card chart-card"><p class="section-label">META DE VENTAS · +${Math.round((goal.factor - 1) * 100)} % CONTRA EL AÑO PASADO</p><h2>${met === models.length ? "Los 3 escenarios superan la meta" : `${met} de 3 escenarios llegan a la meta`}</h2>
+    <section class="card chart-card"><p class="section-label">HISTÓRICO Y PROYECCIÓN · 12 MESES</p><h2>Ingreso recurrente (MRR)</h2>
+      <p class="muted">${breakevens.length ? `En el escenario que llega primero, el MRR cubre los costos en ${monthLabel(breakevens[0])}.` : `Ningún escenario cubre los costos en 12 meses${gymsNeeded ? `; hacen falta unos ${gymsNeeded} gimnasios pagando` : ""}.`}</p>
+      ${mrrChart}</section>
+    <section class="card chart-card"><p class="section-label">META DE VENTAS · +${goalPct} % CONTRA EL AÑO PASADO</p><h2>${met === models.length ? `Los ${models.length} escenarios superan la meta` : `${met} de ${models.length} escenarios llegan a la meta`}</h2>
       ${salesChart}</section>
     ${backtestCard}
-    ${assumptions}
+    ${comparison}
+    ${renderMarketCard(data)}
     ${table}`;
+}
+
+async function saveMarket() {
+  const draft = state.admin.market;
+  const items = Object.fromEntries(Object.entries(draft).map(([scenario, row]) => [scenario, row.gyms.trim() === "" ? null : { gyms: Number(row.gyms), basis: row.basis }]));
+  try {
+    await api("/api/admin/market", { method: "PUT", body: JSON.stringify({ items }) });
+    toast("Tamaños del mercado guardados.");
+    state.admin.market = null;
+    reloadAdmin("forecast");
+  } catch (error) {
+    toast(error.message, "error");
+  }
 }
 
 function contractStatusPill(contract) {
@@ -3425,6 +3486,9 @@ function installEvents() {
       if (data.contract === "declaredUsers" || data.contract === "status") render();
     } else if (data.adminMonth !== undefined) {
       if (/^\d{4}-\d{2}$/.test(element.value)) { state.admin.chargeMonth = element.value; render(); }
+    } else if (data.market) {
+      const [scenario, field] = data.market.split(":");
+      state.admin.market[scenario][field] = element.value;
     } else if (data.adminCost) {
       if (data.adminCost === "month") { if (/^\d{4}-\d{2}$/.test(element.value)) { fillAdminCosts(element.value); render(); } }
       else state.admin.costs.values[data.adminCost] = element.value;
@@ -3539,6 +3603,7 @@ function handleAction(element) {
   if (action === "admin-charge-unpaid") markCharge(Number(element.dataset.chargeId), false);
   if (action === "admin-charges-generate") generateFees();
   if (action === "admin-costs-save") saveAdminCosts();
+  if (action === "admin-market-save") saveMarket();
   if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }
   if (action === "finance-retry") reloadFinance();
   if (action === "finance-risk") { state.gymView = "panel"; state.gymFilter = "risk"; state.gymMembers = emptyMembers(); render(); }

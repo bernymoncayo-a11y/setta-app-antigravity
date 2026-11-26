@@ -1684,6 +1684,7 @@ async function handleAdmin(request, env, url, user) {
   const path = url.pathname.slice("/api/admin".length);
   if (path === "/overview" && method === "GET") return adminOverview(env);
   if (path === "/forecast" && method === "GET") return adminForecast(env);
+  if (path === "/market" && method === "PUT") return saveSettaMarket(request, env, user.id);
   if (path === "/gyms" && method === "GET") return adminGyms(env);
   const gym = path.match(/^\/gyms\/(\d+)(\/contract)?$/);
   if (gym && !gym[2] && method === "GET") return adminGym(env, Number(gym[1]));
@@ -1982,7 +1983,7 @@ async function adminOverview(env) {
   });
 }
 
-// ---- Forecast: the same three models as the year-1 Excel (analisis_y_excel.py).
+// ---- Forecast: the Bass diffusion model in three market sizes, compared with the three models of the year-1 Excel (analisis_y_excel.py).
 const FORECAST_MONTHS = 12;
 const FORECAST_HISTORY_MAX = 36;
 const BACKTEST_MONTHS = 3;
@@ -2070,12 +2071,106 @@ function contractsAsOf(list, day) {
   });
 }
 
+// ---- Bass diffusion: how many gyms adopt SETTA each month.
+// New adopters = (p + q × N / m) × (m − N): p is innovation (gyms that adopt on their own), q is imitation
+// (gyms that adopt because others already use it), m is the market potential and N the gyms that already adopted.
+// SETTA's data cannot pin m down yet (the error barely changes with m), so each scenario takes m from the
+// commercial funnel (setta_market) and p and q are fitted to the monthly adoptions with that m.
+const BASS_SCENARIOS = ["conservador", "base", "optimista"];
+const BASS_LABELS = { conservador: "Conservador", base: "Base", optimista: "Optimista" };
+
+function bassFit(adoptions, m) {
+  let best = null;
+  for (let i = 1; i <= 100; i += 1) {
+    const p = i * 0.0005;
+    for (let j = 0; j < 100; j += 1) {
+      const q = j * 0.01;
+      let cumulative = 0;
+      let sse = 0;
+      for (const actual of adoptions) {
+        const predicted = Math.max(0, (p + (q * cumulative) / m) * (m - cumulative));
+        sse += (actual - predicted) ** 2;
+        cumulative += predicted;
+      }
+      if (!best || sse < best.sse) best = { sse, p, q };
+    }
+  }
+  let cumulative = 0;
+  best.fitted = adoptions.map(() => {
+    const predicted = Math.max(0, (best.p + (best.q * cumulative) / m) * (m - cumulative));
+    cumulative += predicted;
+    return predicted;
+  });
+  return best;
+}
+
+// From today's adopters and paying gyms: adopters per month, and the paying base that loses the churn and gains them.
+function bassProject({ p, q, m, adopted, paying, churn, fee, license, h }) {
+  let cumulative = adopted;
+  let active = paying;
+  const out = { adopters: [], cumulative: [], clients: [], values: [], licenses: [] };
+  for (let i = 0; i < h; i += 1) {
+    const adopters = Math.max(0, (p + (q * cumulative) / m) * (m - cumulative));
+    cumulative += adopters;
+    active = active * (1 - churn) + adopters;
+    out.adopters.push(adopters);
+    out.cumulative.push(cumulative);
+    out.clients.push(active);
+    out.values.push(active * fee);
+    out.licenses.push(adopters * license);
+  }
+  return out;
+}
+
+// What the funnel knows up to a month: paid starts per month, churn and the average fee and license.
+function bassInputs(series, list) {
+  const months = series.map((row) => row.month);
+  const adoptions = months.map((month) => list.filter((c) => c.start_date && c.start_date.slice(0, 7) === month).length);
+  const previousPaying = series.slice(0, -1).reduce((sum, row) => sum + row.payingGyms, 0);
+  const payers = list.filter((c) => c.start_date && c.start_date <= monthEnd(months[months.length - 1]));
+  return {
+    adoptions,
+    adopted: payers.length,
+    paying: series[series.length - 1].payingGyms,
+    churn: series.reduce((sum, row) => sum + row.lostGyms, 0) / Math.max(1, previousPaying),
+    fee: (average(payers.map((c) => c.monthly_fee_cents)) ?? 0) / 100,
+    license: (average(payers.map((c) => c.license_cents)) ?? 0) / 100,
+  };
+}
+
+async function saveSettaMarket(request, env, adminId) {
+  const body = await readJson(request);
+  const items = body.items && typeof body.items === "object" ? body.items : {};
+  const statements = [];
+  for (const scenario of BASS_SCENARIOS) {
+    const item = items[scenario];
+    if (item === undefined) continue;
+    if (item === null || item.gyms === "" || item.gyms === null) {
+      statements.push(env.SETTA_DB.prepare("DELETE FROM setta_market WHERE scenario = ?").bind(scenario));
+      continue;
+    }
+    const gyms = Number(item.gyms);
+    const basis = String(item.basis ?? "").replace(/\s+/g, " ").trim();
+    if (!integerIn(gyms, 1, 100_000)) return json({ error: "El tamaño del mercado debe ser un número entero de gimnasios entre 1 y 100000." }, 400);
+    if (basis.length > 160) return json({ error: "La fuente admite hasta 160 caracteres." }, 400);
+    statements.push(env.SETTA_DB.prepare(
+      `INSERT INTO setta_market (scenario, gyms, basis, updated_by_user_id) VALUES (?, ?, ?, ?)
+       ON CONFLICT(scenario) DO UPDATE SET gyms = excluded.gyms, basis = excluded.basis,
+         updated_by_user_id = excluded.updated_by_user_id, updated_at = CURRENT_TIMESTAMP`,
+    ).bind(scenario, gyms, basis, adminId));
+  }
+  if (!statements.length) return json({ error: "Escribe el tamaño del mercado de al menos un escenario." }, 400);
+  await env.SETTA_DB.batch(statements);
+  return json({ ok: true });
+}
+
 async function adminForecast(env) {
   const current = gymCalendar().today.slice(0, 7);
   const reference = monthShift(current, -1);
-  const first = await env.SETTA_DB.prepare(
-    "SELECT MIN(substr(COALESCE(pilot_start, start_date), 1, 7)) AS month FROM setta_contracts",
-  ).first();
+  const [first, marketRows] = await Promise.all([
+    env.SETTA_DB.prepare("SELECT MIN(substr(COALESCE(pilot_start, start_date), 1, 7)) AS month FROM setta_contracts").first(),
+    env.SETTA_DB.prepare("SELECT scenario, gyms, basis FROM setta_market").all(),
+  ]);
   let start = first?.month && first.month <= reference ? first.month : monthShift(reference, -(FINANCE_MONTHS - 1));
   if (start < monthShift(reference, -(FORECAST_HISTORY_MAX - 1))) start = monthShift(reference, -(FORECAST_HISTORY_MAX - 1));
   const months = [];
@@ -2087,76 +2182,103 @@ async function adminForecast(env) {
   const mrr = series.map((row) => row.mrr);
   const firstPaid = mrr.findIndex((v) => v > 0);
   const paid = firstPaid < 0 ? [] : mrr.slice(firstPaid);
-
-  const payers = list.filter((c) => c.start_date);
-  const fee = (average(payers.map((c) => c.monthly_fee_cents)) ?? 0) / 100;
-  const license = (average(payers.map((c) => c.license_cents)) ?? 0) / 100;
-  // Linear and Holt project MRR only: their new gyms are the MRR growth ÷ the average fee, each paying the average license.
-  const implied = (values) => values.map((v, i) => {
-    const growth = v - (i ? values[i - 1] : ref.mrr);
-    return fee ? (Math.max(0, growth) / fee) * license : 0;
-  });
-
-  const funnel = funnelForecast(series, list, FORECAST_MONTHS);
-  const fits = [
-    { id: "linear", name: "Tendencia lineal", method: "Recta de mínimos cuadrados sobre el MRR desde el primer mes con ingreso recurrente.",
-      ...(paid.length ? linearForecast(paid, FORECAST_MONTHS) : { values: Array(FORECAST_MONTHS).fill(0), params: null }) },
-    { id: "holt", name: "Holt amortiguado", method: "Suavizado exponencial con tendencia que se frena (amortiguada); parámetros elegidos por el menor error.",
-      ...(paid.length ? holtForecast(paid, FORECAST_MONTHS) : { values: Array(FORECAST_MONTHS).fill(0), params: null }) },
-    { id: "funnel", name: "Embudo comercial", method: "Pilotos nuevos × conversión − churn, con el fee y la licencia promedio de los contratos.", ...funnel },
-  ];
-
-  // Backtest: with data up to 3 months before the reference, predict those 3 months and compare with what happened.
-  const cutIndex = series.length - 1 - BACKTEST_MONTHS;
-  const backtest = { cut: null, months: [], actual: [], predicted: {} };
-  if (cutIndex >= 0 && firstPaid >= 0 && cutIndex - firstPaid + 1 >= 2) {
-    const cut = series[cutIndex].month;
-    const train = mrr.slice(firstPaid, cutIndex + 1);
-    const actual = mrr.slice(cutIndex + 1);
-    backtest.cut = cut;
-    backtest.months = series.slice(cutIndex + 1).map((row) => row.month);
-    backtest.actual = actual;
-    backtest.predicted = {
-      linear: linearForecast(train, BACKTEST_MONTHS).values,
-      holt: holtForecast(train, BACKTEST_MONTHS).values,
-      funnel: funnelForecast(series.slice(0, cutIndex + 1), contractsAsOf(list, monthEnd(cut)), BACKTEST_MONTHS).values,
-    };
-  }
-  const mapeOf = (predicted) => {
-    const pairs = backtest.actual.map((a, i) => [a, predicted?.[i]]).filter(([a, p]) => a > 0 && Number.isFinite(p));
-    return pairs.length ? average(pairs.map(([a, p]) => Math.abs(p - a) / a)) : null;
-  };
+  const inputs = bassInputs(series, list);
+  const { fee, license } = inputs;
 
   const lastYear = series.slice(-FINANCE_MONTHS);
   const lastYearSales = lastYear.reduce((sum, row) => sum + row.billed, 0);
   const target = lastYearSales * SALES_GOAL;
-  const models = fits.map((fit) => {
+
+  // Backtest: with data up to 3 months before the reference, predict those 3 months and compare with what happened.
+  const cutIndex = series.length - 1 - BACKTEST_MONTHS;
+  const canBacktest = cutIndex >= 0 && firstPaid >= 0 && cutIndex - firstPaid + 1 >= 2;
+  const cut = canBacktest ? series[cutIndex].month : null;
+  const actual = canBacktest ? mrr.slice(cutIndex + 1) : [];
+  const mapeOf = (predicted) => {
+    const pairs = actual.map((a, i) => [a, predicted?.[i]]).filter(([a, p]) => a > 0 && Number.isFinite(p));
+    return pairs.length ? average(pairs.map(([a, p]) => Math.abs(p - a) / a)) : null;
+  };
+  const trainInputs = canBacktest ? bassInputs(series.slice(0, cutIndex + 1), contractsAsOf(list, monthEnd(cut))) : null;
+
+  const summarize = (rows) => {
+    const sales = rows.reduce((sum, row) => sum + row.mrr + row.licenses, 0);
+    return {
+      months: rows, endMrr: rows[rows.length - 1].mrr, endClients: rows[rows.length - 1].clients,
+      sales, growth: lastYearSales ? sales / lastYearSales - 1 : null, meetsGoal: lastYearSales ? sales >= target : null,
+      breakeven: costsAhead ? rows.find((row) => row.mrr >= costsAhead)?.month ?? null : null,
+    };
+  };
+
+  // The three Bass scenarios, one per market size.
+  const market = new Map(marketRows.results.map((row) => [row.scenario, row]));
+  const backtestPredicted = {};
+  const models = BASS_SCENARIOS.filter((scenario) => market.has(scenario)).map((scenario) => {
+    const { gyms: m, basis } = market.get(scenario);
+    const id = `bass-${scenario}`;
+    const base = { id, scenario: BASS_LABELS[scenario], key: scenario, name: `Bass · ${BASS_LABELS[scenario]}`, market: m, basis };
+    if (m <= inputs.adopted) return { ...base, error: `El mercado (${m}) debe ser mayor que ${inputs.adopted === 1 ? "el gimnasio que ya adoptó" : `los ${inputs.adopted} gimnasios que ya adoptaron`} SETTA.` };
+    const fit = bassFit(inputs.adoptions, m);
+    const projection = bassProject({ ...inputs, p: fit.p, q: fit.q, m, h: FORECAST_MONTHS });
+    if (canBacktest && m > trainInputs.adopted) {
+      const trainFit = bassFit(trainInputs.adoptions, m);
+      backtestPredicted[id] = bassProject({ ...trainInputs, p: trainFit.p, q: trainFit.q, m, h: BACKTEST_MONTHS }).values;
+    }
+    // Peak of adoption: the month with the most new gyms on the fitted and projected curve (null if it is still rising at the end).
+    const curve = [...fit.fitted, ...projection.adopters];
+    const peakIndex = curve.indexOf(Math.max(...curve));
+    const rows = future.map((month, i) => ({
+      month, mrr: projection.values[i], licenses: projection.licenses[i], clients: projection.clients[i],
+      adopters: projection.adopters[i], cumulative: projection.cumulative[i],
+    }));
+    return {
+      ...base, params: { p: fit.p, q: fit.q, m, sse: fit.sse }, fitted: fit.fitted,
+      peakMonth: peakIndex === curve.length - 1 ? null : [...months, ...future][peakIndex],
+      newGyms: projection.adopters.reduce((sum, v) => sum + v, 0), adoptedEnd: projection.cumulative[FORECAST_MONTHS - 1],
+      ...summarize(rows), mape: mapeOf(backtestPredicted[id]),
+    };
+  });
+
+  // The other three models stay as a comparison.
+  const implied = (values) => values.map((v, i) => {
+    const growth = v - (i ? values[i - 1] : ref.mrr);
+    return fee ? (Math.max(0, growth) / fee) * license : 0;
+  });
+  const funnel = funnelForecast(series, list, FORECAST_MONTHS);
+  const flat = { values: Array(FORECAST_MONTHS).fill(0), params: null };
+  const fits = [
+    { id: "linear", name: "Tendencia lineal", ...(paid.length ? linearForecast(paid, FORECAST_MONTHS) : flat) },
+    { id: "holt", name: "Holt amortiguado", ...(paid.length ? holtForecast(paid, FORECAST_MONTHS) : flat) },
+    { id: "funnel", name: "Embudo comercial", ...funnel },
+  ];
+  if (canBacktest) {
+    const train = mrr.slice(firstPaid, cutIndex + 1);
+    backtestPredicted.linear = linearForecast(train, BACKTEST_MONTHS).values;
+    backtestPredicted.holt = holtForecast(train, BACKTEST_MONTHS).values;
+    backtestPredicted.funnel = funnelForecast(series.slice(0, cutIndex + 1), contractsAsOf(list, monthEnd(cut)), BACKTEST_MONTHS).values;
+  }
+  const comparison = fits.map((fit) => {
     const licenses = fit.licenses || implied(fit.values);
     const clients = fit.clients || fit.values.map((v) => (fee ? v / fee : 0));
     const rows = future.map((month, i) => ({ month, mrr: Math.max(0, fit.values[i]), licenses: licenses[i], clients: Math.max(0, clients[i]) }));
-    const sales = rows.reduce((sum, row) => sum + row.mrr + row.licenses, 0);
-    return {
-      id: fit.id, name: fit.name, method: fit.method, params: fit.params, months: rows,
-      endMrr: rows[rows.length - 1].mrr, endClients: rows[rows.length - 1].clients,
-      sales, growth: lastYearSales ? sales / lastYearSales - 1 : null, meetsGoal: lastYearSales ? sales >= target : null,
-      breakeven: costsAhead ? rows.find((row) => row.mrr >= costsAhead)?.month ?? null : null,
-      mape: mapeOf(backtest.predicted[fit.id]),
-    };
+    return { id: fit.id, name: fit.name, params: fit.params, ...summarize(rows), mape: mapeOf(backtestPredicted[fit.id]) };
   });
-  // Scenarios: the three models ranked by the sales they project.
-  const ranked = [...models].sort((a, b) => a.sales - b.sales);
-  ranked.forEach((model, i) => { model.scenario = ["Conservador", "Base", "Optimista"][i]; });
-  const best = models.filter((m) => m.mape !== null).sort((a, b) => a.mape - b.mape)[0];
+  const ranked = [...models, ...comparison].filter((m) => m.mape !== null && m.mape !== undefined).sort((a, b) => a.mape - b.mape);
 
   return json({
     today, referenceMonth: reference, future, costsAhead, averageFee: fee, averageLicense: license,
-    history: series.map((row) => ({
+    history: series.map((row, i) => ({
       month: row.month, mrr: row.mrr, billed: row.billed, revenue: row.revenue, costs: row.costs,
-      payingGyms: row.payingGyms, pilotGyms: row.pilotGyms,
+      payingGyms: row.payingGyms, pilotGyms: row.pilotGyms, adopters: inputs.adoptions[i],
     })),
+    bass: {
+      adopted: inputs.adopted, churn: inputs.churn, launch: months[0],
+      pilots: list.filter((c) => c.pilot_start).length,
+      market: BASS_SCENARIOS.map((scenario) => ({ scenario, label: BASS_LABELS[scenario], gyms: market.get(scenario)?.gyms ?? null, basis: market.get(scenario)?.basis ?? "" })),
+    },
     models,
-    bestModel: best ? best.id : null,
-    backtest,
+    comparison,
+    bestModel: ranked[0]?.id ?? null,
+    backtest: { cut, months: canBacktest ? series.slice(cutIndex + 1).map((row) => row.month) : [], actual, predicted: backtestPredicted },
     goal: {
       factor: SALES_GOAL, lastYearSales, target, from: lastYear[0].month, to: lastYear[lastYear.length - 1].month,
       mrrTarget: ref.mrr * SALES_GOAL,

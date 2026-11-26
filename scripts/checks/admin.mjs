@@ -23,6 +23,7 @@ function cleanup() {
   d1(`DELETE FROM gyms WHERE id IN (SELECT gm.gym_id FROM gym_members gm JOIN users u ON u.id = gm.user_id WHERE u.email LIKE 'local-adm-%@example.test')`);
   d1(`DELETE FROM users WHERE email LIKE 'local-adm-%@example.test' OR email = '${ADMIN_EMAIL}'`);
   d1("DELETE FROM setta_costs");
+  d1("DELETE FROM setta_market");
 }
 
 let failures = 0;
@@ -124,20 +125,32 @@ try {
   expect("conversión de pilotos: 1 de 1 terminado", kpi("conversion").value === 1, kpi("conversion").count);
   expect("cada meta dice de dónde sale", overview.kpis.every((k) => k.basis && k.note));
 
-  // Forecast: three models over 12 months, the sales goal and the backtest.
+  // Forecast: Bass in three market sizes, the other three models as a comparison, the sales goal and the backtest.
   expect("un dueño no ve la proyección", (await owner.call("/api/admin/forecast")).status === 403);
+  expect("un dueño no cambia el mercado", (await owner.call("/api/admin/market", "PUT", { items: { base: { gyms: 10 } } })).status === 403);
+  expect("mercado inválido rechazado", (await admin.call("/api/admin/market", "PUT", { items: { base: { gyms: "muchos" } } })).status === 400);
+  expect("tamaños del mercado guardados", (await admin.call("/api/admin/market", "PUT", { items: {
+    conservador: { gyms: 1, basis: "Menor que los que ya adoptaron" }, base: { gyms: 10, basis: "Demos" }, optimista: { gyms: 40, basis: "Contactados" } } })).status === 200);
   const forecast = await admin.call("/api/admin/forecast");
   const fc = forecast.data;
-  const model = (id) => fc.models?.find((m) => m.id === id);
+  const bass = (key) => fc.models?.find((m) => m.key === key);
+  const model = (id) => fc.comparison?.find((m) => m.id === id);
   const near = (a, b) => Math.abs(a - b) < 0.01;
   expect("proyección: histórico hasta el último mes completo", forecast.status === 200 && fc.history.at(-1).month === month(-1) && fc.history.at(-1).mrr === 200 && fc.history[0].month === month(-4), JSON.stringify(fc.history?.map((h) => [h.month, h.mrr])));
-  expect("tres modelos de 12 meses, uno por escenario", ["linear", "holt", "funnel"].every((id) => model(id)?.months.length === 12)
-    && new Set(fc.models.map((m) => m.scenario)).size === 3 && fc.future[0] === month(0), JSON.stringify(fc.models?.map((m) => m.scenario)));
+  expect("Bass cuenta las adopciones por mes", JSON.stringify(fc.history.map((h) => h.adopters)) === JSON.stringify([0, 0, 1, 0]) && fc.bass.adopted === 1, JSON.stringify(fc.history.map((h) => h.adopters)));
+  expect("un mercado que no supera a los que ya adoptaron se rechaza", Boolean(bass("conservador")?.error) && !bass("conservador").months, bass("conservador")?.error);
+  const b10 = bass("base");
+  expect("Bass ajusta p y q y proyecta 12 meses", b10 && !b10.error && b10.params.p > 0 && b10.params.q >= 0 && b10.months.length === 12 && b10.market === 10 && b10.basis === "Demos", JSON.stringify(b10?.params));
+  expect("Bass nunca pasa del mercado", [b10, bass("optimista")].every((m) => m.months.every((r) => r.adopters >= 0 && r.cumulative <= m.market + 1e-9)));
+  const r0 = b10.months[0];
+  expect("Bass: MRR = (pagando + nuevos) × fee y licencias = nuevos × licencia", near(r0.mrr, (1 + r0.adopters) * 200) && near(r0.licenses, r0.adopters * 1150), JSON.stringify(r0));
+  expect("más mercado, más gimnasios nuevos", bass("optimista").newGyms > b10.newGyms, [b10.newGyms, bass("optimista").newGyms].join(" · "));
+  expect("comparación: lineal, Holt y embudo", ["linear", "holt", "funnel"].every((id) => model(id)?.months.length === 12), JSON.stringify(fc.comparison?.map((m) => m.id)));
   expect("lineal: MRR plano si no creció", near(model("linear").endMrr, 200), model("linear").endMrr);
   expect("embudo: 1/3 de los pilotos convierte el primer mes", near(model("funnel").months[0].mrr, 800 / 3) && near(model("funnel").months[0].licenses, 1150 / 3), JSON.stringify(model("funnel").months[0]));
   expect("meta de ventas = 1,3 × lo facturado en 12 meses", fc.goal.lastYearSales === 1350 && near(fc.goal.target, 1755) && fc.goal.factor === 1.3, JSON.stringify(fc.goal));
-  expect("equilibrio: MRR ≥ costos del último mes", fc.costsAhead === 460 && model("linear").breakeven === null, `${fc.costsAhead} · ${model("linear").breakeven}`);
-  expect("sin historia suficiente no hay prueba hacia atrás", fc.backtest.cut === null && fc.models.every((m) => m.mape === null));
+  expect("equilibrio: MRR ≥ costos del último mes", fc.costsAhead === 460 && model("linear").breakeven === null, [fc.costsAhead, model("linear").breakeven].join(" · "));
+  expect("sin historia suficiente no hay prueba hacia atrás", fc.backtest.cut === null && [...fc.comparison, b10].every((m) => m.mape === null));
 
   // A cancellation shows up as churn the month it happens.
   await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "cancelado", declaredUsers: 7000, pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01`, endDate: `${month(-1)}-20` });

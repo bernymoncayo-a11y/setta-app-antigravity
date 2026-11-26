@@ -742,3 +742,27 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+/* Bass forecast. */
+.bass-formula { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: var(--space-4); padding: var(--space-4); border: 1px solid var(--color-line-strong); border-radius: var(--radius-lg); background: var(--color-surface-2); font-size: var(--text-lead); font-weight: 700; font-variant-numeric: tabular-nums; }
+.bass-formula > span:first-child { color: var(--color-text-2); font-size: var(--text-body); font-weight: 600; }
+.bass-formula b { color: var(--color-text-3); }
+.bass-formula em, .bass-terms dt { font-style: normal; }
+.bass-formula em { padding: 1px 7px; border-radius: var(--radius-sm); background: var(--color-surface-3); color: var(--color-text); }
+.bass-terms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: var(--space-4) 0 0; }
+.bass-terms div { padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.bass-terms dt { color: var(--color-text); font-weight: 800; }
+.bass-terms dd { margin: 4px 0 0; color: var(--color-text-2); font-size: var(--text-small); line-height: 1.45; }
+.market-pill { padding: 4px 10px; border-radius: var(--radius-full); background: var(--color-surface-3); color: var(--color-text-2); font-size: var(--text-caption); font-weight: 700; white-space: nowrap; }
+.scenario h3 { font-size: var(--text-body); line-height: 1.35; }
+.market-grid { display: grid; gap: var(--space-3); margin: var(--space-4) 0; }
+.market-row { display: grid; grid-template-columns: 130px 140px minmax(0, 1fr); align-items: end; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.market-row .scenario-tag { align-self: center; }
+.compare-table .money-row { grid-template-columns: 1.6fr repeat(4, minmax(0, 1fr)); }
+.compare-table .money-row span:first-child, .forecast-table .money-head span { display: inline-flex; align-items: center; gap: 8px; }
+.money-row.is-best { color: var(--color-text); font-weight: 700; }
+.forecast-table .money-row span small { display: block; color: var(--color-text-3); font-size: var(--text-caption); }
+@media (max-width: 600px) {
+  .bass-terms { grid-template-columns: 1fr; }
+  .market-row { grid-template-columns: 1fr; }
+  .compare-table .money-row { grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr)); }
+}

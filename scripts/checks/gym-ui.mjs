@@ -30,6 +30,7 @@ function cleanup() {
   for (const sql of [
     "DELETE FROM gyms WHERE id IN (SELECT gm.gym_id FROM gym_members gm JOIN users u ON u.id = gm.user_id WHERE u.email LIKE 'local-gymui-%@example.test')",
     "DELETE FROM users WHERE email LIKE 'local-gymui-%@example.test' OR email = 'local-admin-setta@example.test'",
+    "DELETE FROM setta_market",
   ]) {
     execFileSync(process.execPath, [`${REPO}/node_modules/wrangler/bin/wrangler.js`, "d1", "execute", "SETTA_DB", "--local", "--command", sql], { cwd: REPO, stdio: "ignore" });
   }
@@ -342,11 +343,14 @@ try {
     const out = { tabs: [...document.querySelectorAll(".mobile-nav button")].map((button) => button.textContent.trim()), chip: text(".gym-chip"), record: Boolean(document.querySelector("[data-action=new-workout]")), modal: Boolean(document.querySelector(".modal")), kpis: document.querySelectorAll(".kpi-row").length, title: text(".page-title") };
     out.lines = document.querySelectorAll(".line-chart").length;
     out.bars = document.querySelectorAll(".line-chart rect:not(.lc-future), .churn-chart").length;
+    await fetch("/api/admin/market", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items: { conservador: { gyms: 25, basis: "Pilotos" }, base: { gyms: 54, basis: "Demos" }, optimista: { gyms: 122, basis: "Contactados" } } }) });
     document.querySelector(".mobile-nav [data-tab=admin-forecast]").click();
     await sleep(1500);
     out.forecastTitle = text(".page-title");
     out.scenarios = [...document.querySelectorAll(".scenario .scenario-tag")].map((node) => node.textContent.trim());
     out.forecastCharts = document.querySelectorAll(".line-chart").length;
+    out.formula = Boolean(document.querySelector(".bass-formula"));
+    out.marketInputs = document.querySelectorAll("[data-market]").length;
     document.querySelector(".mobile-nav [data-tab=admin-gyms]").click();
     await sleep(1200);
     const row = [...document.querySelectorAll(".admin-gym-row")].find((item) => item.textContent.includes(${JSON.stringify(gym.name)}));
@@ -365,7 +369,7 @@ try {
   expect("el administrador solo ve la administración", JSON.stringify(adminView.tabs) === JSON.stringify(["Resumen", "Proyección", "Gimnasios", "Cobros", "Costos"]) && !adminView.record && !adminView.modal && adminView.chip === "Administración SETTA", JSON.stringify(adminView));
   expect("el resumen muestra el scorecard de SETTA", adminView.kpis === 8 && adminView.title === "Resumen", adminView.kpis);
   expect("el resumen dibuja líneas, no barras", adminView.lines >= 1 && adminView.bars === 0, `${adminView.lines} · ${adminView.bars}`);
-  expect("la proyección muestra los tres escenarios en líneas", adminView.forecastTitle === "Proyección" && JSON.stringify(adminView.scenarios) === JSON.stringify(["Conservador", "Base", "Optimista"]) && adminView.forecastCharts >= 2, JSON.stringify([adminView.forecastTitle, adminView.scenarios, adminView.forecastCharts]));
+  expect("la proyección muestra Bass con sus tres escenarios en líneas", adminView.forecastTitle === "Proyección" && JSON.stringify(adminView.scenarios) === JSON.stringify(["Conservador", "Base", "Optimista"]) && adminView.forecastCharts >= 3 && adminView.formula && adminView.marketInputs === 6, JSON.stringify([adminView.forecastTitle, adminView.scenarios, adminView.forecastCharts, adminView.formula, adminView.marketInputs]));
   expect("el detalle del gimnasio calcula el tramo del contrato", adminView.listed && adminView.detail === "Gimnasio" && /800/.test(adminView.tier || ""), adminView.tier);
 
   const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));
