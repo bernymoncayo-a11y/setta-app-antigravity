@@ -1843,9 +1843,9 @@ function renderMembersCard(gym) {
 // SETTA's own business: which gyms are clients, what they pay SETTA, SETTA's
 // costs and its scorecard. Of a gym's members it only shows counts.
 const CONTRACT_LABELS = { piloto: "Piloto", activo: "Activo", cancelado: "Cancelado" };
-const SETTA_COST_LABELS = { nomina: "Nómina (con IESS y beneficios)", infraestructura: "Infraestructura (Cloudflare, correo, dominio)", herramientas: "Herramientas", marketing: "Marketing", otros: "Otros" };
+const SETTA_COST_LABELS = { nomina: "Nómina sin ventas (con IESS y beneficios)", ventas: "Ventas (vendedor y comisiones)", infraestructura: "Infraestructura (Cloudflare, correo, dominio)", herramientas: "Herramientas", marketing: "Marketing", otros: "Otros" };
 // Monthly costs of the year-1 model approved for SETTA, shown as a reference next to the form.
-const SETTA_COST_REFERENCE = { nomina: 4819.21, infraestructura: 31, marketing: 300 };
+const SETTA_COST_REFERENCE = { nomina: 3542.54, ventas: 1276.67, infraestructura: 31, marketing: 300 };
 
 function emptyAdmin() {
   return { overview: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null };
@@ -2043,7 +2043,7 @@ function renderAdminCosts() {
   const draft = state.admin.costs;
   const rows = data.months.slice(-6).reverse();
   return `<section class="card expense-card"><p class="section-label">COSTOS DE SETTA</p><h2>Costos del mes</h2>
-      <p class="muted">Escribe lo que SETTA pagó en el mes. Con esto se calculan la cobertura de costos y el resultado. La referencia es el modelo del año 1: 3 personas (fundador US$ 1.500, desarrollador US$ 1.300, ventas y soporte US$ 1.000) con IESS, décimos y vacaciones; Cloudflare, correo y dominio; marketing como supuesto.</p>
+      <p class="muted">Escribe lo que SETTA pagó en el mes. Con esto se calculan la cobertura de costos y el resultado. Ventas y marketing aparte, porque con ellos se calcula cuánto cuesta conseguir un gimnasio. La referencia es el modelo del año 1: fundador US$ 1.500 y desarrollador US$ 1.300 en nómina, ventas y soporte US$ 1.000 en ventas, todos con IESS, décimos y vacaciones; Cloudflare, correo y dominio; marketing como supuesto.</p>
       <div class="form-grid">
         <label class="field">Mes<input type="month" data-admin-cost="month" value="${escapeHtml(draft.month)}" max="${data.today.slice(0, 7)}" /></label>
         <div class="expense-grid">${data.costCategories.map((category) => `<label class="field">${SETTA_COST_LABELS[category]}<input data-admin-cost="${category}" inputmode="decimal" value="${escapeHtml(draft.values[category] ?? "")}" placeholder="${SETTA_COST_REFERENCE[category] ? `Ref. ${formatNumber(SETTA_COST_REFERENCE[category])}` : "0,00"}" /></label>`).join("")}</div>
@@ -2184,6 +2184,7 @@ function renderFinance(gym) {
 
 function kpiValue(kpi, value = kpi.value) {
   if (value === null || value === undefined) return "—";
+  if (kpi.unit === "months") return `${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(value)} meses`;
   return kpi.unit === "usd" ? money(value, 2) : percent(value);
 }
 

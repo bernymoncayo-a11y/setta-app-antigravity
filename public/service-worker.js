@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v20-setta-admin";
+const CACHE_VERSION = "setta-shell-v21-cac-payback";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/exercises.json", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {

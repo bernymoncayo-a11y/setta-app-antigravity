@@ -108,15 +108,18 @@ try {
 
   // Costs and the scorecard.
   expect("categoría de costo inválida", (await admin.call("/api/admin/costs", "PUT", { month: month(-1), items: { yates: "1" } })).status === 400);
-  expect("costos del mes", (await admin.call("/api/admin/costs", "PUT", { month: month(-1), items: { nomina: "100", infraestructura: "60,00" } })).status === 200);
+  expect("costos del mes", (await admin.call("/api/admin/costs", "PUT", { month: month(-1), items: { nomina: "100", ventas: "300", infraestructura: "60,00" } })).status === 200);
   const overview = (await admin.call("/api/admin/overview")).data;
   const last = overview.months.find((m) => m.month === month(-1));
   const kpi = (id) => overview.kpis.find((k) => k.id === id);
   expect("MRR = fee de los que pagan", last.mrr === 200 && overview.totals.mrr === 200, last.mrr);
   expect("gimnasios pagando y en piloto", last.payingGyms === 1 && last.pilotGyms === 1, `${last.payingGyms} · ${last.pilotGyms}`);
-  expect("cobranza del mes", last.collection === 1 && kpi("collection").value === 1);
-  expect("cobertura = MRR ÷ costos", kpi("coverage").value === 200 / 160 && kpi("coverage").met === true, kpi("coverage").value);
-  expect("resultado = cobrado − costos", last.result === 40, last.result);
+  expect("cobranza del mes en la tabla mensual", last.collection === 1);
+  // CAC: 300 de ventas en los últimos 3 meses ÷ 1 gimnasio que empezó a pagar = 300; ÷ fee de 200 = 1,5 meses.
+  expect("CAC payback = (ventas + marketing) ÷ clientes nuevos ÷ fee", kpi("cacPayback").value === 1.5 && kpi("cacPayback").cac === 300 && kpi("cacPayback").met === true, JSON.stringify(kpi("cacPayback")));
+  expect("la tasa de cobranza ya no es un indicador del scorecard", !kpi("collection"));
+  expect("cobertura = MRR ÷ costos", kpi("coverage").value === 200 / 460 && kpi("coverage").met === false, kpi("coverage").value);
+  expect("resultado = cobrado − costos", last.result === -260, last.result);
   expect("uso: socios activos del cliente", last.activeUsers === 1 && last.declaredUsers === 10000, `${last.activeUsers} · ${last.declaredUsers}`);
   expect("conversión de pilotos: 1 de 1 terminado", kpi("conversion").value === 1, kpi("conversion").count);
   expect("cada meta dice de dónde sale", overview.kpis.every((k) => k.basis && k.note));

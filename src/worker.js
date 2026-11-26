@@ -1655,11 +1655,13 @@ const SETTA_TIERS = [
   { upTo: Infinity, license: 1500, fee: 250 },
 ];
 const CONTRACT_STATUSES = ["piloto", "activo", "cancelado"];
-const SETTA_COST_CATEGORIES = ["nomina", "infraestructura", "herramientas", "marketing", "otros"];
+const SETTA_COST_CATEGORIES = ["nomina", "ventas", "infraestructura", "herramientas", "marketing", "otros"];
+// CAC: what winning a gym costs, from the last three complete months.
+const CAC_MONTHS = 3;
 // Fixed targets of SETTA's scorecard, each with where it comes from.
 const SETTA_TARGETS = {
   coverage: { target: 1, better: "higher", basis: "Punto de equilibrio: el ingreso recurrente del mes cubre los costos del mes." },
-  collection: { target: 0.95, better: "higher", basis: "Estándar de SETTA: menos de 1 de cada 20 cobros sin pagar." },
+  cacPayback: { target: 12, better: "lower", basis: "En SaaS, menos de 12 meses es el cuartil superior; la mediana de las empresas que venden a pymes ronda 18 meses (KeyBanc e ICONIQ, citados por terceros)." },
   churn: { target: 0.03, better: "lower", basis: "Las empresas SaaS que venden a pymes pierden entre 3 % y 7 % de clientes al mes (Vena, Vitally); la meta es el extremo bajo." },
   conversion: { target: 0.5, better: "higher", basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar (la hoja de ruta pide el sí del dueño al terminar el piloto)." },
   activation: { target: 0.4, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: 40 % de los socios nuevos registra una sesión en sus primeros 7 días." },
@@ -1926,6 +1928,14 @@ async function adminOverview(env) {
 
   const reference = monthShift(current, -1);
   const ref = series.find((row) => row.month === reference);
+  // CAC payback over the last complete months: sales and marketing spent ÷ gyms that started paying, in months of their fee.
+  const cacMonths = Array.from({ length: CAC_MONTHS }, (_, i) => monthShift(reference, -i));
+  const window = list.filter((c) => c.start_date && cacMonths.includes(c.start_date.slice(0, 7)));
+  const salesCost = costRows.filter((row) => cacMonths.includes(row.month) && (row.category === "ventas" || row.category === "marketing"))
+    .reduce((sum, row) => sum + row.amount, 0);
+  const cac = window.length ? salesCost / window.length : null;
+  const newFee = window.length ? window.reduce((sum, c) => sum + c.monthly_fee_cents, 0) / 100 / window.length : null;
+  const payback = cac !== null && newFee ? cac / newFee : null;
   // Pilots that already ended one way or the other: they started paying, or were cancelled before paying.
   const decided = list.filter((c) => c.pilot_start && (c.start_date || c.status === "cancelado"));
   const converted = decided.filter((c) => c.start_date).length;
@@ -1936,7 +1946,9 @@ async function adminOverview(env) {
   };
   const kpis = [
     kpi("coverage", "Financiera", "Cobertura de costos", ref.coverage, "ratio", "Ingreso recurrente del mes (MRR) ÷ costos del mes. 100 % es el punto de equilibrio."),
-    kpi("collection", "Financiera", "Tasa de cobranza", ref.collection, "pct", "Cobros pagados ÷ cobros emitidos del mes (licencias y fees)."),
+    kpi("cacPayback", "Financiera", "Recuperación del costo de conseguir un gimnasio (CAC payback)", payback, "months",
+      `CAC = costos de ventas y marketing de los últimos ${CAC_MONTHS} meses ÷ gimnasios que empezaron a pagar en esos meses; payback = CAC ÷ fee mensual promedio de esos gimnasios.`,
+      { cac, newClients: window.length, months: CAC_MONTHS }),
     kpi("churn", "Cliente", "Churn de gimnasios", ref.churn, "pct", "Gimnasios que cancelaron en el mes ÷ gimnasios que pagaban el mes anterior."),
     kpi("conversion", "Cliente", "Conversión de pilotos", share(converted, decided.length), "pct", "Pilotos que pasaron a pagar ÷ pilotos ya terminados.", { month: current, count: `${converted} de ${decided.length}` }),
     kpi("activation", "Procesos internos", "Activación de socios nuevos", ref.activation, "pct", "Socios nuevos de los gimnasios clientes que registran una sesión en sus primeros 7 días."),
