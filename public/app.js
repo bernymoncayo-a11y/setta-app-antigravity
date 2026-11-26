@@ -1849,7 +1849,7 @@ const SETTA_COST_LABELS = { nomina: "Nómina (tu sueldo con IESS y beneficios)",
 const SETTA_COST_REFERENCE = { nomina: 1894.92, infraestructura: 26, marketing: 300 };
 
 function emptyAdmin() {
-  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null };
+  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with" };
 }
 
 // ---------------------------------------------------------------- line charts
@@ -2111,17 +2111,31 @@ function renderAdminForecast() {
     note: `MRR = gimnasios que pagan × fee promedio. Los costos futuros se asumen iguales a los de ${monthLabel(data.referenceMonth)}.`,
   });
 
+  // One view at a time: paying with churn, paying if nobody cancelled, or the gyms lost to churn.
+  const churnView = ["with", "without", "lost"].includes(state.admin.churnView) ? state.admin.churnView : "with";
+  const churnViews = {
+    with: { tab: "Con churn", pick: (row) => row.clients, real: true,
+      lead: (m) => `${number1(m.endClients)} pagando`, note: `Gimnasios que siguen pagando: cada mes se suman los nuevos de Bass y cancela el ${percent(data.bass.churn)} de los que pagan, como en el año 1.` },
+    without: { tab: "Sin churn", pick: (row) => row.withoutChurn, real: true,
+      lead: (m) => `${number1(m.endWithoutChurn)} pagando`, note: "Lo que pasaría si ningún gimnasio cancelara: se suman todos los nuevos de Bass y nadie se va." },
+    lost: { tab: "Perdidos por churn", pick: null, real: false,
+      lead: (m) => `${number1(m.lostGyms)} perdidos · −${money(m.mrrLostToChurn)}/mes`, note: "Gimnasios que cancelan, acumulados mes a mes. Es la diferencia entre «sin churn» y «con churn»." },
+  };
+  const view = churnViews[churnView];
+  const lostSoFar = (m) => m.months.reduce((out, row) => [...out, (out[out.length - 1] || 0) + row.lost], []);
   const payingChart = lineChart({
-    id: "bass-paying", label: "Gimnasios pagando con y sin churn", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
+    id: `bass-paying-${churnView}`, label: `Gimnasios: ${view.tab.toLowerCase()}`, months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
     series: [
-      { label: "Pagando (reales)", cls: "s-real", values: [...history.map((row) => row.payingGyms), ...data.future.map(() => null)] },
-      ...models.flatMap((m) => [
-        { label: `${m.scenario} · con churn`, cls: cls(m), values: [...Array(at).fill(null), ref.payingGyms, ...m.months.map((row) => row.clients)], tipSkip: [at] },
-        { label: `${m.scenario} · sin churn`, cls: cls(m), dashed: true, values: [...Array(at).fill(null), ref.payingGyms, ...m.months.map((row) => row.withoutChurn)], tipSkip: [at] },
-      ]),
+      ...(view.real ? [{ label: "Pagando (reales)", cls: "s-real", values: [...history.map((row) => row.payingGyms), ...data.future.map(() => null)] }] : []),
+      ...models.map((m) => ({
+        label: m.scenario, cls: cls(m), tipSkip: [at],
+        values: [...Array(at).fill(null), view.real ? ref.payingGyms : 0, ...(view.pick ? m.months.map(view.pick) : lostSoFar(m))],
+      })),
     ],
-    note: `Línea continua: los gimnasios que siguen pagando después del churn (${percent(data.bass.churn)} al mes). Punteada: los que pagarían si nadie cancelara. La distancia entre las dos es lo que se pierde por churn.`,
+    note: view.note,
   });
+  const churnSwitch = `<div class="routine-switcher churn-switcher" role="tablist" aria-label="Ver gimnasios con o sin churn">${Object.entries(churnViews).map(([value, item]) => `<button role="tab" aria-selected="${churnView === value}" class="${churnView === value ? "active" : ""}" data-action="admin-churn-view" data-view="${value}">${item.tab}</button>`).join("")}</div>`;
+  const churnFigures = `<div class="churn-figures">${models.map((m) => `<div><span class="scenario-tag"><i class="lc-swatch ${cls(m)}"></i>${m.scenario}</span><strong>${view.lead(m)}</strong><small>en ${monthLabel(lastFuture)}</small></div>`).join("")}</div>`;
   const lostMost = models.reduce((a, b) => (b.lostGyms > a.lostGyms ? b : a));
 
   const best = data.bestModel;
@@ -2197,8 +2211,10 @@ function renderAdminForecast() {
     <section class="card chart-card"><p class="section-label">HISTÓRICO Y PROYECCIÓN · 12 MESES</p><h2>Ingreso recurrente (MRR)</h2>
       <p class="muted">${breakevens.length ? `En el escenario que llega primero, el MRR cubre los costos en ${monthLabel(breakevens[0])}.` : `Ningún escenario cubre los costos en 12 meses${gymsNeeded ? `; hacen falta unos ${gymsNeeded} gimnasios pagando` : ""}.`}</p>
       ${mrrChart}</section>
-    <section class="card chart-card"><p class="section-label">CHURN · GIMNASIOS QUE CANCELAN</p><h2>Gimnasios pagando, con y sin churn</h2>
+    <section class="card chart-card" data-key="churn-card"><p class="section-label">CHURN · GIMNASIOS QUE CANCELAN</p><h2>Gimnasios pagando, con y sin churn</h2>
       <p class="muted">Bass cuenta los gimnasios que adoptan SETTA; el churn resta a los que cancelan. Con ${percent(data.bass.churn)} al mes, el churn promedio del año 1, en 12 meses se pierden entre ${number1(Math.min(...models.map((m) => m.lostGyms)))} y ${number1(lostMost.lostGyms)} gimnasios: en el escenario ${lostMost.scenario.toLowerCase()} son ${money(lostMost.mrrLostToChurn)} de MRR al mes que se van.</p>
+      ${churnSwitch}
+      ${churnFigures}
       ${payingChart}</section>
     <section class="card chart-card"><p class="section-label">META DE VENTAS · +${goalPct} % CONTRA EL AÑO PASADO</p><h2>${met === models.length ? `Los ${models.length} escenarios superan la meta` : `${met} de ${models.length} escenarios llegan a la meta`}</h2>
       ${salesChart}</section>
@@ -3621,6 +3637,7 @@ function handleAction(element) {
   if (action === "admin-charges-generate") generateFees();
   if (action === "admin-costs-save") saveAdminCosts();
   if (action === "admin-market-save") saveMarket();
+  if (action === "admin-churn-view") { state.admin.churnView = element.dataset.view; render(); }
   if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }
   if (action === "finance-retry") reloadFinance();
   if (action === "finance-risk") { state.gymView = "panel"; state.gymFilter = "risk"; state.gymMembers = emptyMembers(); render(); }

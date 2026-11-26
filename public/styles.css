@@ -766,3 +766,12 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
   .market-row { grid-template-columns: 1fr; }
   .compare-table .money-row { grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr)); }
 }
+/* Churn views in the forecast: one at a time. */
+.churn-switcher { margin-top: var(--space-4); }
+.churn-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-3); }
+.churn-figures > div { display: grid; gap: 4px; min-width: 0; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.churn-figures strong { font-size: var(--text-lead); font-weight: 800; font-variant-numeric: tabular-nums; }
+.churn-figures small { color: var(--color-text-3); font-size: var(--text-caption); }
+@media (max-width: 600px) {
+  .churn-figures { grid-template-columns: 1fr; }
+}
