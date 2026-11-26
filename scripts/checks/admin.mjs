@@ -144,6 +144,7 @@ try {
   expect("Bass nunca pasa del mercado", [b10, bass("optimista")].every((m) => m.months.every((r) => r.adopters >= 0 && r.cumulative <= m.market + 1e-9)));
   const r0 = b10.months[0];
   expect("Bass: MRR = (pagando + nuevos) × fee y licencias = nuevos × licencia", near(r0.mrr, (1 + r0.adopters) * 200) && near(r0.licenses, r0.adopters * 1150), JSON.stringify(r0));
+  expect("churn: sin cancelaciones no se pierde ningún gimnasio", b10.lostGyms === 0 && b10.months.every((r) => near(r.withoutChurn, r.clients)), b10.lostGyms);
   expect("más mercado, más gimnasios nuevos", bass("optimista").newGyms > b10.newGyms, [b10.newGyms, bass("optimista").newGyms].join(" · "));
   expect("comparación: lineal, Holt y embudo", ["linear", "holt", "funnel"].every((id) => model(id)?.months.length === 12), JSON.stringify(fc.comparison?.map((m) => m.id)));
   expect("lineal: MRR plano si no creció", near(model("linear").endMrr, 200), model("linear").endMrr);

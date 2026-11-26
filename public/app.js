@@ -2111,6 +2111,19 @@ function renderAdminForecast() {
     note: `MRR = gimnasios que pagan × fee promedio. Los costos futuros se asumen iguales a los de ${monthLabel(data.referenceMonth)}.`,
   });
 
+  const payingChart = lineChart({
+    id: "bass-paying", label: "Gimnasios pagando con y sin churn", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
+    series: [
+      { label: "Pagando (reales)", cls: "s-real", values: [...history.map((row) => row.payingGyms), ...data.future.map(() => null)] },
+      ...models.flatMap((m) => [
+        { label: `${m.scenario} · con churn`, cls: cls(m), values: [...Array(at).fill(null), ref.payingGyms, ...m.months.map((row) => row.clients)], tipSkip: [at] },
+        { label: `${m.scenario} · sin churn`, cls: cls(m), dashed: true, values: [...Array(at).fill(null), ref.payingGyms, ...m.months.map((row) => row.withoutChurn)], tipSkip: [at] },
+      ]),
+    ],
+    note: `Línea continua: los gimnasios que siguen pagando después del churn (${percent(data.bass.churn)} al mes). Punteada: los que pagarían si nadie cancelara. La distancia entre las dos es lo que se pierde por churn.`,
+  });
+  const lostMost = models.reduce((a, b) => (b.lostGyms > a.lostGyms ? b : a));
+
   const best = data.bestModel;
   const cards = models.map((m) => `<article class="scenario ${cls(m)}" data-key="scenario:${m.id}">
       <header><span class="scenario-tag"><i class="lc-swatch ${cls(m)}"></i>${m.scenario}</span><span class="market-pill">m = ${m.market} gimnasios</span></header>
@@ -2118,6 +2131,7 @@ function renderAdminForecast() {
       <div class="scenario-figure"><small>MRR en ${monthLabel(lastFuture)}</small><strong>${money(m.endMrr)}</strong><span>${number1(m.endClients)} gimnasios pagando · ${number1(m.newGyms)} nuevos en 12 meses</span></div>
       <dl>
         <div><dt>p (innovación) · q (imitación)</dt><dd>${decimals(m.params.p, 4)} · ${decimals(m.params.q, 2)}</dd></div>
+        <div><dt>Perdidos por churn (12 meses)</dt><dd class="is-down">${number1(m.lostGyms)} gim. · −${money(m.mrrLostToChurn)}/mes</dd></div>
         <div><dt>Pico de adopción</dt><dd>${m.peakMonth ? monthLabel(m.peakMonth) : `después de ${monthLabel(lastFuture)}`}</dd></div>
         <div><dt>Ventas del año</dt><dd>${money(m.sales)}</dd></div>
         <div><dt>vs. año pasado</dt><dd class="${m.growth >= goal.factor - 1 ? "is-up" : "is-down"}">${m.growth === null ? "—" : `${m.growth >= 0 ? "+" : ""}${percent(m.growth)}`}</dd></div>
@@ -2183,6 +2197,9 @@ function renderAdminForecast() {
     <section class="card chart-card"><p class="section-label">HISTÓRICO Y PROYECCIÓN · 12 MESES</p><h2>Ingreso recurrente (MRR)</h2>
       <p class="muted">${breakevens.length ? `En el escenario que llega primero, el MRR cubre los costos en ${monthLabel(breakevens[0])}.` : `Ningún escenario cubre los costos en 12 meses${gymsNeeded ? `; hacen falta unos ${gymsNeeded} gimnasios pagando` : ""}.`}</p>
       ${mrrChart}</section>
+    <section class="card chart-card"><p class="section-label">CHURN · GIMNASIOS QUE CANCELAN</p><h2>Gimnasios pagando, con y sin churn</h2>
+      <p class="muted">Bass cuenta los gimnasios que adoptan SETTA; el churn resta a los que cancelan. Con ${percent(data.bass.churn)} al mes, el churn promedio del año 1, en 12 meses se pierden entre ${number1(Math.min(...models.map((m) => m.lostGyms)))} y ${number1(lostMost.lostGyms)} gimnasios: en el escenario ${lostMost.scenario.toLowerCase()} son ${money(lostMost.mrrLostToChurn)} de MRR al mes que se van.</p>
+      ${payingChart}</section>
     <section class="card chart-card"><p class="section-label">META DE VENTAS · +${goalPct} % CONTRA EL AÑO PASADO</p><h2>${met === models.length ? `Los ${models.length} escenarios superan la meta` : `${met} de ${models.length} escenarios llegan a la meta`}</h2>
       ${salesChart}</section>
     ${backtestCard}

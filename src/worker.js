@@ -2108,11 +2108,16 @@ function bassFit(adoptions, m) {
 function bassProject({ p, q, m, adopted, paying, churn, fee, license, h }) {
   let cumulative = adopted;
   let active = paying;
-  const out = { adopters: [], cumulative: [], clients: [], values: [], licenses: [] };
+  let withoutChurn = paying;
+  const out = { adopters: [], cumulative: [], clients: [], values: [], licenses: [], lost: [], withoutChurn: [] };
   for (let i = 0; i < h; i += 1) {
     const adopters = Math.max(0, (p + (q * cumulative) / m) * (m - cumulative));
+    const lost = active * churn;
     cumulative += adopters;
-    active = active * (1 - churn) + adopters;
+    active = active - lost + adopters;
+    withoutChurn += adopters;
+    out.lost.push(lost);
+    out.withoutChurn.push(withoutChurn);
     out.adopters.push(adopters);
     out.cumulative.push(cumulative);
     out.clients.push(active);
@@ -2229,11 +2234,14 @@ async function adminForecast(env) {
     const rows = future.map((month, i) => ({
       month, mrr: projection.values[i], licenses: projection.licenses[i], clients: projection.clients[i],
       adopters: projection.adopters[i], cumulative: projection.cumulative[i],
+      lost: projection.lost[i], withoutChurn: projection.withoutChurn[i],
     }));
     return {
       ...base, params: { p: fit.p, q: fit.q, m, sse: fit.sse }, fitted: fit.fitted,
       peakMonth: peakIndex === curve.length - 1 ? null : [...months, ...future][peakIndex],
       newGyms: projection.adopters.reduce((sum, v) => sum + v, 0), adoptedEnd: projection.cumulative[FORECAST_MONTHS - 1],
+      lostGyms: projection.lost.reduce((sum, v) => sum + v, 0), endWithoutChurn: projection.withoutChurn[FORECAST_MONTHS - 1],
+      mrrLostToChurn: (projection.withoutChurn[FORECAST_MONTHS - 1] - projection.clients[FORECAST_MONTHS - 1]) * inputs.fee,
       ...summarize(rows), mape: mapeOf(backtestPredicted[id]),
     };
   });
