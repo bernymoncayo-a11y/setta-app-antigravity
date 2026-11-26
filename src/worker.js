@@ -1683,6 +1683,7 @@ async function handleAdmin(request, env, url, user) {
   const method = request.method;
   const path = url.pathname.slice("/api/admin".length);
   if (path === "/overview" && method === "GET") return adminOverview(env);
+  if (path === "/forecast" && method === "GET") return adminForecast(env);
   if (path === "/gyms" && method === "GET") return adminGyms(env);
   const gym = path.match(/^\/gyms\/(\d+)(\/contract)?$/);
   if (gym && !gym[2] && method === "GET") return adminGym(env, Number(gym[1]));
@@ -1860,10 +1861,17 @@ function pilotIn(contract, month) {
     && !(contract.status === "cancelado" && !contract.start_date && contract.end_date && contract.end_date < `${month}-01`);
 }
 
-async function adminOverview(env) {
+// Still in pilot on the month's last day: neither paying nor cancelled yet. The count of pilots and the funnel use this.
+function pilotAtEnd(contract, month) {
+  const last = monthEnd(month);
+  return Boolean(contract.pilot_start) && contract.pilot_start <= last
+    && (!contract.start_date || contract.start_date > last) && (!contract.end_date || contract.end_date > last);
+}
+
+// SETTA month by month over the given months. Without usage it skips the members' activity, which the forecast does not need.
+async function settaSeries(env, months, { usage: withUsage = true } = {}) {
   const { today } = gymCalendar();
   const current = today.slice(0, 7);
-  const months = Array.from({ length: FINANCE_MONTHS }, (_, i) => monthShift(current, i - FINANCE_MONTHS + 1));
   const from = `${monthShift(months[0], -1)}-01`;
   const db = env.SETTA_DB;
   const [contracts, charges, costs, usage, coachMonths] = await Promise.all([
@@ -1874,11 +1882,11 @@ async function adminOverview(env) {
        FROM setta_charges WHERE period >= ? GROUP BY period`,
     ).bind(months[0]).all(),
     db.prepare("SELECT month, category, amount_cents FROM setta_costs WHERE month >= ?").bind(months[0]).all(),
-    gymUsageByMonth(env, from, today),
-    db.prepare(
+    withUsage ? gymUsageByMonth(env, from, today) : { activity: [], joins: [] },
+    withUsage ? db.prepare(
       `SELECT DISTINCT r.gym_id, substr(a.assigned_at, 1, 7) AS ym FROM gym_routine_assignments a
        JOIN gym_routines r ON r.id = a.routine_id WHERE a.assigned_at >= ?`,
-    ).bind(from).all(),
+    ).bind(from).all() : { results: [] },
   ]);
   const list = contracts.results;
   const byPeriod = new Map(charges.results.map((row) => [row.period, row]));
@@ -1905,7 +1913,7 @@ async function adminOverview(env) {
       month,
       complete: month < current,
       payingGyms: paying.length,
-      pilotGyms: list.filter((c) => pilotIn(c, month)).length,
+      pilotGyms: list.filter((c) => pilotAtEnd(c, month)).length,
       newPaying: paying.filter((c) => c.start_date.slice(0, 7) === month).length,
       lostGyms: lost,
       churn: month < current && previousPaying.length ? lost / previousPaying.length : null,
@@ -1925,7 +1933,14 @@ async function adminOverview(env) {
       coachShare: share(coachGyms, clients.size),
     };
   });
+  return { today, current, list, costRows, series };
+}
 
+async function adminOverview(env) {
+  const current = gymCalendar().today.slice(0, 7);
+  const months = Array.from({ length: FINANCE_MONTHS }, (_, i) => monthShift(current, i - FINANCE_MONTHS + 1));
+  const { today, list, costRows, series } = await settaSeries(env, months);
+  const share = (part, whole) => (whole ? part / whole : null);
   const reference = monthShift(current, -1);
   const ref = series.find((row) => row.month === reference);
   // CAC payback over the last complete months: sales and marketing spent ÷ gyms that started paying, in months of their fee.
@@ -1963,6 +1978,188 @@ async function adminOverview(env) {
       payingGyms: list.filter((c) => payingIn(c, current)).length,
       pilotGyms: list.filter((c) => pilotIn(c, current)).length,
       mrr: list.filter((c) => payingIn(c, current)).reduce((sum, c) => sum + c.monthly_fee_cents, 0) / 100,
+    },
+  });
+}
+
+// ---- Forecast: the same three models as the year-1 Excel (analisis_y_excel.py).
+const FORECAST_MONTHS = 12;
+const FORECAST_HISTORY_MAX = 36;
+const BACKTEST_MONTHS = 3;
+const SALES_GOAL = 1.3; // the professor's goal: sales +30 % over the last 12 months
+
+const average = (values) => (values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null);
+
+// Least squares on t = 1..n.
+function linearForecast(y, h) {
+  const n = y.length;
+  const mt = (n + 1) / 2;
+  const my = average(y) ?? 0;
+  let sxy = 0;
+  let sxx = 0;
+  y.forEach((v, i) => { sxy += (i + 1 - mt) * (v - my); sxx += (i + 1 - mt) ** 2; });
+  const slope = sxx ? sxy / sxx : 0;
+  const intercept = my - slope * mt;
+  return { values: Array.from({ length: h }, (_, k) => intercept + slope * (n + k + 1)), params: { slope } };
+}
+
+// Damped Holt: alpha and beta 0.1–0.9, phi 0.8/0.9/0.95/0.98, chosen by the smallest squared one-step error.
+function holtForecast(y, h) {
+  if (y.length < 2) return { values: Array(h).fill(y[0] ?? 0), params: null };
+  const grid = Array.from({ length: 9 }, (_, i) => 0.1 + i * 0.1);
+  let best = null;
+  for (const alpha of grid) {
+    for (const beta of grid) {
+      for (const phi of [0.8, 0.9, 0.95, 0.98]) {
+        let level = y[0];
+        let trend = y[1] - y[0];
+        let sse = 0;
+        for (const v of y.slice(1)) {
+          const predicted = level + phi * trend;
+          sse += (v - predicted) ** 2;
+          const next = alpha * v + (1 - alpha) * predicted;
+          trend = beta * (next - level) + (1 - beta) * phi * trend;
+          level = next;
+        }
+        if (!best || sse < best.sse) best = { sse, alpha, beta, phi, level, trend };
+      }
+    }
+  }
+  const values = [];
+  let damp = 0;
+  for (let k = 1; k <= h; k += 1) { damp += best.phi ** k; values.push(best.level + damp * best.trend); }
+  return { values, params: { alpha: Math.round(best.alpha * 10) / 10, beta: Math.round(best.beta * 10) / 10, phi: best.phi } };
+}
+
+// Sales funnel: paying gyms × (1 − churn) + pilots that convert. New pilots at the pace of the last 6 months;
+// the pilots running today decide spread over the next 3 months.
+function funnelForecast(series, list, h) {
+  const last = series[series.length - 1];
+  let paying = last.payingGyms;
+  const windowStart = monthShift(last.month, -5);
+  const newPilots = list.filter((c) => c.pilot_start && c.pilot_start.slice(0, 7) >= windowStart && c.pilot_start.slice(0, 7) <= last.month).length / 6;
+  const decided = list.filter((c) => c.start_date || c.status === "cancelado");
+  const conversion = decided.filter((c) => c.start_date).length / Math.max(1, decided.length);
+  const previousPaying = series.slice(0, -1).reduce((sum, row) => sum + row.payingGyms, 0);
+  const churn = series.reduce((sum, row) => sum + row.lostGyms, 0) / Math.max(1, previousPaying);
+  const payers = list.filter((c) => c.start_date);
+  const fee = (average(payers.map((c) => c.monthly_fee_cents)) ?? 0) / 100;
+  const license = (average(payers.map((c) => c.license_cents)) ?? 0) / 100;
+  const queue = [last.pilotGyms / 3, last.pilotGyms / 3, last.pilotGyms / 3];
+  const values = [];
+  const licenses = [];
+  const clients = [];
+  for (let i = 0; i < h; i += 1) {
+    const deciding = queue.length ? queue.shift() : 0;
+    queue.push(newPilots);
+    const converts = deciding * conversion;
+    paying = paying * (1 - churn) + converts;
+    clients.push(paying);
+    values.push(paying * fee);
+    licenses.push(converts * license);
+  }
+  return { values, licenses, clients, params: { conversion, churn, fee, license, newPilots } };
+}
+
+// The contracts as they were known on a given day: later payments and cancellations had not happened.
+function contractsAsOf(list, day) {
+  return list.filter((c) => c.pilot_start && c.pilot_start <= day).map((c) => {
+    const start = c.start_date && c.start_date <= day ? c.start_date : null;
+    const end = c.end_date && c.end_date <= day ? c.end_date : null;
+    return { ...c, start_date: start, end_date: end, status: !start && !end ? "piloto" : c.status };
+  });
+}
+
+async function adminForecast(env) {
+  const current = gymCalendar().today.slice(0, 7);
+  const reference = monthShift(current, -1);
+  const first = await env.SETTA_DB.prepare(
+    "SELECT MIN(substr(COALESCE(pilot_start, start_date), 1, 7)) AS month FROM setta_contracts",
+  ).first();
+  let start = first?.month && first.month <= reference ? first.month : monthShift(reference, -(FINANCE_MONTHS - 1));
+  if (start < monthShift(reference, -(FORECAST_HISTORY_MAX - 1))) start = monthShift(reference, -(FORECAST_HISTORY_MAX - 1));
+  const months = [];
+  for (let month = start; month <= reference; month = monthShift(month, 1)) months.push(month);
+  const { today, list, series } = await settaSeries(env, months, { usage: false });
+  const future = Array.from({ length: FORECAST_MONTHS }, (_, i) => monthShift(reference, i + 1));
+  const ref = series[series.length - 1];
+  const costsAhead = ref.costs;
+  const mrr = series.map((row) => row.mrr);
+  const firstPaid = mrr.findIndex((v) => v > 0);
+  const paid = firstPaid < 0 ? [] : mrr.slice(firstPaid);
+
+  const payers = list.filter((c) => c.start_date);
+  const fee = (average(payers.map((c) => c.monthly_fee_cents)) ?? 0) / 100;
+  const license = (average(payers.map((c) => c.license_cents)) ?? 0) / 100;
+  // Linear and Holt project MRR only: their new gyms are the MRR growth ÷ the average fee, each paying the average license.
+  const implied = (values) => values.map((v, i) => {
+    const growth = v - (i ? values[i - 1] : ref.mrr);
+    return fee ? (Math.max(0, growth) / fee) * license : 0;
+  });
+
+  const funnel = funnelForecast(series, list, FORECAST_MONTHS);
+  const fits = [
+    { id: "linear", name: "Tendencia lineal", method: "Recta de mínimos cuadrados sobre el MRR desde el primer mes con ingreso recurrente.",
+      ...(paid.length ? linearForecast(paid, FORECAST_MONTHS) : { values: Array(FORECAST_MONTHS).fill(0), params: null }) },
+    { id: "holt", name: "Holt amortiguado", method: "Suavizado exponencial con tendencia que se frena (amortiguada); parámetros elegidos por el menor error.",
+      ...(paid.length ? holtForecast(paid, FORECAST_MONTHS) : { values: Array(FORECAST_MONTHS).fill(0), params: null }) },
+    { id: "funnel", name: "Embudo comercial", method: "Pilotos nuevos × conversión − churn, con el fee y la licencia promedio de los contratos.", ...funnel },
+  ];
+
+  // Backtest: with data up to 3 months before the reference, predict those 3 months and compare with what happened.
+  const cutIndex = series.length - 1 - BACKTEST_MONTHS;
+  const backtest = { cut: null, months: [], actual: [], predicted: {} };
+  if (cutIndex >= 0 && firstPaid >= 0 && cutIndex - firstPaid + 1 >= 2) {
+    const cut = series[cutIndex].month;
+    const train = mrr.slice(firstPaid, cutIndex + 1);
+    const actual = mrr.slice(cutIndex + 1);
+    backtest.cut = cut;
+    backtest.months = series.slice(cutIndex + 1).map((row) => row.month);
+    backtest.actual = actual;
+    backtest.predicted = {
+      linear: linearForecast(train, BACKTEST_MONTHS).values,
+      holt: holtForecast(train, BACKTEST_MONTHS).values,
+      funnel: funnelForecast(series.slice(0, cutIndex + 1), contractsAsOf(list, monthEnd(cut)), BACKTEST_MONTHS).values,
+    };
+  }
+  const mapeOf = (predicted) => {
+    const pairs = backtest.actual.map((a, i) => [a, predicted?.[i]]).filter(([a, p]) => a > 0 && Number.isFinite(p));
+    return pairs.length ? average(pairs.map(([a, p]) => Math.abs(p - a) / a)) : null;
+  };
+
+  const lastYear = series.slice(-FINANCE_MONTHS);
+  const lastYearSales = lastYear.reduce((sum, row) => sum + row.billed, 0);
+  const target = lastYearSales * SALES_GOAL;
+  const models = fits.map((fit) => {
+    const licenses = fit.licenses || implied(fit.values);
+    const clients = fit.clients || fit.values.map((v) => (fee ? v / fee : 0));
+    const rows = future.map((month, i) => ({ month, mrr: Math.max(0, fit.values[i]), licenses: licenses[i], clients: Math.max(0, clients[i]) }));
+    const sales = rows.reduce((sum, row) => sum + row.mrr + row.licenses, 0);
+    return {
+      id: fit.id, name: fit.name, method: fit.method, params: fit.params, months: rows,
+      endMrr: rows[rows.length - 1].mrr, endClients: rows[rows.length - 1].clients,
+      sales, growth: lastYearSales ? sales / lastYearSales - 1 : null, meetsGoal: lastYearSales ? sales >= target : null,
+      breakeven: costsAhead ? rows.find((row) => row.mrr >= costsAhead)?.month ?? null : null,
+      mape: mapeOf(backtest.predicted[fit.id]),
+    };
+  });
+  // Scenarios: the three models ranked by the sales they project.
+  const ranked = [...models].sort((a, b) => a.sales - b.sales);
+  ranked.forEach((model, i) => { model.scenario = ["Conservador", "Base", "Optimista"][i]; });
+  const best = models.filter((m) => m.mape !== null).sort((a, b) => a.mape - b.mape)[0];
+
+  return json({
+    today, referenceMonth: reference, future, costsAhead, averageFee: fee, averageLicense: license,
+    history: series.map((row) => ({
+      month: row.month, mrr: row.mrr, billed: row.billed, revenue: row.revenue, costs: row.costs,
+      payingGyms: row.payingGyms, pilotGyms: row.pilotGyms,
+    })),
+    models,
+    bestModel: best ? best.id : null,
+    backtest,
+    goal: {
+      factor: SALES_GOAL, lastYearSales, target, from: lastYear[0].month, to: lastYear[lastYear.length - 1].month,
+      mrrTarget: ref.mrr * SALES_GOAL,
     },
   });
 }

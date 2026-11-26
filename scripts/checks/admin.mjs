@@ -124,6 +124,21 @@ try {
   expect("conversión de pilotos: 1 de 1 terminado", kpi("conversion").value === 1, kpi("conversion").count);
   expect("cada meta dice de dónde sale", overview.kpis.every((k) => k.basis && k.note));
 
+  // Forecast: three models over 12 months, the sales goal and the backtest.
+  expect("un dueño no ve la proyección", (await owner.call("/api/admin/forecast")).status === 403);
+  const forecast = await admin.call("/api/admin/forecast");
+  const fc = forecast.data;
+  const model = (id) => fc.models?.find((m) => m.id === id);
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  expect("proyección: histórico hasta el último mes completo", forecast.status === 200 && fc.history.at(-1).month === month(-1) && fc.history.at(-1).mrr === 200 && fc.history[0].month === month(-4), JSON.stringify(fc.history?.map((h) => [h.month, h.mrr])));
+  expect("tres modelos de 12 meses, uno por escenario", ["linear", "holt", "funnel"].every((id) => model(id)?.months.length === 12)
+    && new Set(fc.models.map((m) => m.scenario)).size === 3 && fc.future[0] === month(0), JSON.stringify(fc.models?.map((m) => m.scenario)));
+  expect("lineal: MRR plano si no creció", near(model("linear").endMrr, 200), model("linear").endMrr);
+  expect("embudo: 1/3 de los pilotos convierte el primer mes", near(model("funnel").months[0].mrr, 800 / 3) && near(model("funnel").months[0].licenses, 1150 / 3), JSON.stringify(model("funnel").months[0]));
+  expect("meta de ventas = 1,3 × lo facturado en 12 meses", fc.goal.lastYearSales === 1350 && near(fc.goal.target, 1755) && fc.goal.factor === 1.3, JSON.stringify(fc.goal));
+  expect("equilibrio: MRR ≥ costos del último mes", fc.costsAhead === 460 && model("linear").breakeven === null, `${fc.costsAhead} · ${model("linear").breakeven}`);
+  expect("sin historia suficiente no hay prueba hacia atrás", fc.backtest.cut === null && fc.models.every((m) => m.mape === null));
+
   // A cancellation shows up as churn the month it happens.
   await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "cancelado", declaredUsers: 7000, pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01`, endDate: `${month(-1)}-20` });
   const after = (await admin.call("/api/admin/overview")).data;
