@@ -1647,12 +1647,14 @@ async function gymFinance(env, userId, gymId) {
 // SETTA_ADMIN_EMAILS secret (comma separated). They see every gym that uses
 // SETTA, what each one pays SETTA, SETTA's costs and SETTA's scorecard; of a
 // gym's members they only ever get counts, never names or sessions.
-// Price approved for year 1: a one-time license and a monthly maintenance fee
-// by the number of users the gym declares.
+// Price approved for year 1: a one-time implementation license by the number
+// of users the gym declares (US$ 800 is the base, up to 6,000 users) and a flat
+// monthly maintenance fee of US$ 300 (private repo and full brand per gym).
+const SETTA_FEE = 300;
 const SETTA_TIERS = [
-  { upTo: 6000, license: 800, fee: 150 },
-  { upTo: 9000, license: 1150, fee: 200 },
-  { upTo: Infinity, license: 1500, fee: 250 },
+  { upTo: 6000, license: 800, fee: SETTA_FEE },
+  { upTo: 9000, license: 1150, fee: SETTA_FEE },
+  { upTo: Infinity, license: 1500, fee: SETTA_FEE },
 ];
 const CONTRACT_STATUSES = ["piloto", "activo", "cancelado"];
 const SETTA_COST_CATEGORIES = ["nomina", "ventas", "infraestructura", "herramientas", "marketing", "otros"];
