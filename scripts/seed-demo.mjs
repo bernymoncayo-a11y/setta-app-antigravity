@@ -10,7 +10,12 @@
 // Accounts are <slug>-<n>@demo.setta.test without a password: nobody can sign
 // in with them. IDs start high so they never collide with real sign-ups.
 
-const today = process.argv[2] || new Date().toISOString().slice(0, 10);
+// --refresh-from=N: the base already holds the first N gyms of an earlier seed (same order and ids).
+// Rewrite only SETTA's business tables and add the gyms from N on, with ids that cannot collide.
+// It writes a few thousand rows instead of the whole year (D1's free tier caps daily row writes).
+const args = process.argv.slice(2);
+const refreshFrom = Number((args.find((a) => a.startsWith("--refresh-from=")) || "").split("=")[1]) || 0;
+const today = args.find((a) => /^\d{4}-\d{2}-\d{2}$/.test(a)) || new Date().toISOString().slice(0, 10);
 const current = today.slice(0, 7);
 
 let seed = 20261210;
@@ -61,9 +66,11 @@ const users = [];
 const members = [];
 const workouts = [];
 let userId = 900000;
+let currentFresh = true;
 const newUser = (slug, n, createdAt) => {
   userId += 1;
   users.push([userId, `${slug}-${n}@demo.setta.test`, `${pick(FIRST)} ${pick(LAST)}`, createdAt]);
+  if (currentFresh) freshUsers.add(userId);
   return userId;
 };
 
@@ -73,8 +80,12 @@ const routines = [];
 const assignments = [];
 let routineId = 90000;
 
+const freshUsers = new Set();
 GYMS.forEach((gym, index) => {
   const gymId = 9000 + index + 1;
+  const fresh = !refreshFrom || index >= refreshFrom;
+  if (refreshFrom && index === refreshFrom) { userId = 950000; routineId = 95000; }
+  currentFresh = fresh;
   const slug = gym.name.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const pilotStart = day(M(gym.pilot[0]), gym.pilot[1]);
   if (pilotStart > today) return;
@@ -83,7 +94,7 @@ GYMS.forEach((gym, index) => {
     : gym.cancelled ? day(M(gym.cancelled[0]), gym.cancelled[1]) : null;
   const status = endDate && endDate <= today ? "cancelado" : startDate ? "activo" : "piloto";
   const ownerId = newUser(slug, "dueno", `${pilotStart} 09:00:00`);
-  out.push(`INSERT INTO gyms (id, name, slug, invite_code, brand_color, created_by_user_id, created_at) VALUES (${gymId}, ${q(gym.name)}, ${q(`${slug}-demo`)}, ${q(`DEMO${String(index + 1).padStart(4, "0")}`)}, ${q(gym.color)}, ${ownerId}, ${q(`${pilotStart} 09:00:00`)});`);
+  if (fresh) out.push(`INSERT INTO gyms (id, name, slug, invite_code, brand_color, created_by_user_id, created_at) VALUES (${gymId}, ${q(gym.name)}, ${q(`${slug}-demo`)}, ${q(`DEMO${String(index + 1).padStart(4, "0")}`)}, ${q(gym.color)}, ${ownerId}, ${q(`${pilotStart} 09:00:00`)});`);
   members.push([gymId, ownerId, "owner", "active", `${pilotStart} 09:00:00`, `${pilotStart} 09:00:00`]);
   const coaches = [1, 2].map((n) => newUser(slug, `coach${n}`, `${pilotStart} 10:00:00`));
   coaches.forEach((id) => members.push([gymId, id, "coach", "active", `${pilotStart} 10:00:00`, `${pilotStart} 10:00:00`]));
@@ -164,12 +175,15 @@ const insert = (table, columns, rows) => {
 };
 // Users first (gyms reference their owner), so move the gym inserts after them.
 const gymLines = out.splice(2);
-insert("users", "id, email, display_name, created_at", users);
+const freshGym = (row) => !refreshFrom || row[0] > 9000 + refreshFrom;
+const freshUser = (id) => !refreshFrom || freshUsers.has(id);
+if (refreshFrom) out.push("DELETE FROM setta_charges WHERE gym_id BETWEEN 9001 AND 9100;", "DELETE FROM setta_contracts WHERE gym_id BETWEEN 9001 AND 9100;", "DELETE FROM setta_costs;", "DELETE FROM setta_market;");
+insert("users", "id, email, display_name, created_at", users.filter((u) => freshUser(u[0])));
 out.push(...gymLines);
-insert("gym_members", "gym_id, user_id, role, status, joined_at, updated_at", members);
-insert("gym_routines", "id, gym_id, name, created_by_user_id, created_at", routines);
-insert("gym_routine_assignments", "routine_id, user_id, assigned_by_user_id, assigned_at", assignments);
-insert("workouts", "user_id, name, workout_date, duration_minutes", workouts);
+insert("gym_members", "gym_id, user_id, role, status, joined_at, updated_at", members.filter(freshGym));
+insert("gym_routines", "id, gym_id, name, created_by_user_id, created_at", routines.filter((r) => !refreshFrom || r[1] > 9000 + refreshFrom));
+insert("gym_routine_assignments", "routine_id, user_id, assigned_by_user_id, assigned_at", assignments.filter((r) => freshUser(r[1])));
+insert("workouts", "user_id, name, workout_date, duration_minutes", workouts.filter((w) => freshUser(w[0])));
 insert("setta_contracts", "gym_id, status, declared_users, license_cents, monthly_fee_cents, city, pilot_start, start_date, end_date", contracts);
 insert("setta_charges", "gym_id, concept, period, amount_cents, status, paid_on", charges);
 insert("setta_costs", "month, category, amount_cents", costs);
