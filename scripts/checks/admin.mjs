@@ -121,11 +121,19 @@ try {
   expect("la tasa de cobranza ya no es un indicador del scorecard", !kpi("collection"));
   const year = overview.totals.year;
   expect("ingresos del año = licencias + fees cobrados en 12 meses", year.revenue === year.licenses + year.fees && year.fees === 300 && year.costs === 460, JSON.stringify(year));
-  expect("ingresos del año frente a costos", kpi("yearRevenue").perspective === "Financiera" && kpi("yearRevenue").value === year.revenue / 460, kpi("yearRevenue").value);
+  expect("ingresos del año frente a costos", kpi("yearRevenue").perspective === "Financiera" && kpi("yearRevenue").value === year.revenue && kpi("yearRevenue").target === 460 * 1.25, JSON.stringify([kpi("yearRevenue").value, kpi("yearRevenue").target]));
   expect("margen bruto = (cobrado − infraestructura y herramientas) ÷ cobrado", kpi("grossMargin").value === (year.revenue - 60) / year.revenue, kpi("grossMargin").value);
   expect("crecimiento del MRR necesita 3 meses con MRR", kpi("mrrGrowth").value === null, kpi("mrrGrowth").value);
   expect("cada indicador dice qué decidir", overview.kpis.every((k) => typeof k.decision === "string" && k.decision.length > 20));
-  expect("cobertura = MRR ÷ costos", kpi("coverage").value === 300 / 460 && kpi("coverage").met === false, kpi("coverage").value);
+  expect("mapa estratégico: estrategia y objetivos con sus causas", typeof overview.strategy === "string" && overview.objectives.length === 8
+    && overview.objectives.every((o) => o.drives.every((id) => overview.objectives.some((x) => x.id === id))), JSON.stringify(overview.objectives?.map((o) => o.id)));
+  expect("cada indicador mide un objetivo y es de resultado o impulsor", overview.kpis.every((k) => overview.objectives.some((o) => o.id === k.objective && o.perspective === k.perspective) && ["Resultado", "Impulsor"].includes(k.kind)));
+  expect("cada objetivo tiene al menos un indicador", overview.objectives.every((o) => overview.kpis.some((k) => k.objective === o.id)));
+  expect("el scorecard es del negocio de SETTA: sin churn de gimnasios, cobertura, activación ni adopción", ["churn", "coverage", "activation", "adoption", "coaches"].every((id) => !kpi(id)));
+  expect("gimnasios nuevos pagando en el trimestre", kpi("newGyms").value === 1 && kpi("newGyms").unit === "count" && kpi("newGyms").met === false, kpi("newGyms").value);
+  expect("costo de servir por gimnasio = (infraestructura + herramientas) ÷ clientes", kpi("servingCost").value === 30 && kpi("servingCost").met === true, kpi("servingCost").value);
+  expect("NRR sin cohorte de hace 6 meses queda sin datos", kpi("nrr").value === null, kpi("nrr").value);
+  expect("gimnasio sano: sin rutinas asignadas en el mes queda en riesgo", kpi("healthyGyms").value === 0 && kpi("healthyGyms").atRisk.includes(gym.name), JSON.stringify(kpi("healthyGyms")));
   expect("resultado = cobrado − costos", last.result === -160, last.result);
   expect("uso: socios activos del cliente", last.activeUsers === 1 && last.declaredUsers === 10000, `${last.activeUsers} · ${last.declaredUsers}`);
   expect("conversión de pilotos: 1 de 1 terminado", kpi("conversion").value === 1, kpi("conversion").count);
@@ -159,10 +167,10 @@ try {
   expect("equilibrio: MRR ≥ costos del último mes", fc.costsAhead === 460 && model("linear").breakeven === null, [fc.costsAhead, model("linear").breakeven].join(" · "));
   expect("sin historia suficiente no hay prueba hacia atrás", fc.backtest.cut === null && [...fc.comparison, b10].every((m) => m.mape === null));
 
-  // A cancellation shows up as churn the month it happens.
+  // A cancellation drops the MRR; churn stays out of SETTA's scorecard.
   await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "cancelado", declaredUsers: 7000, pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01`, endDate: `${month(-1)}-20` });
   const after = (await admin.call("/api/admin/overview")).data;
-  expect("churn de gimnasios del mes", after.kpis.find((k) => k.id === "churn").value === 1, after.kpis.find((k) => k.id === "churn").value);
+  expect("una cancelación no suma un indicador de churn al scorecard", !after.kpis.some((k) => k.id === "churn"));
   expect("quien cancela ya no suma MRR hoy", after.totals.mrr === 0 && after.totals.payingGyms === 0);
   expect("borrar un cobro", (await admin.call(`/api/admin/charges/${fee.id}`, "DELETE")).status === 200);
 } finally {

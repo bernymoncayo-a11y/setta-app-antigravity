@@ -442,6 +442,20 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .kpi-main .kpi-basis { color: var(--color-text-2); }
 .kpi-main .kpi-decision { color: var(--color-text-2); }
 .kpi-main .kpi-decision.is-due { color: var(--color-accent); font-weight: 600; }
+.kpi-main .kpi-kind { color: var(--color-text-2); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.kpi-objective { display: grid; gap: var(--space-2); padding-left: var(--space-3); border-left: 2px solid rgba(var(--accent-rgb), .45); }
+.kpi-objective + .kpi-objective { margin-top: var(--space-3); }
+.kpi-objective-head { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; font-size: var(--text-body); }
+.objective-id { flex: none; padding: 2px 7px; border-radius: var(--radius-full); background: rgba(var(--accent-rgb), .16); color: var(--color-accent); font-size: var(--text-caption); font-weight: 800; }
+.objective-drives { color: var(--color-text-3); font-size: var(--text-caption); }
+.strategy-statement { margin: var(--space-2) 0 var(--space-4); color: var(--color-text); font-size: var(--text-body); line-height: 1.5; }
+.strategy-map { display: grid; gap: var(--space-2); }
+.strategy-layer { display: grid; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.strategy-layer > small { color: var(--color-text-3); font-size: var(--text-caption); font-weight: 700; letter-spacing: .06em; }
+.strategy-objectives { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.strategy-objective { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px var(--space-2); padding: 6px 10px; border-radius: var(--radius-sm); background: var(--color-surface-3); font-size: var(--text-small); }
+.strategy-objective b { color: var(--color-accent); }
+.strategy-objective em { color: var(--color-text-3); font-size: var(--text-caption); font-style: normal; }
 .kpi-num { display: grid; gap: 2px; text-align: right; font-variant-numeric: tabular-nums; }
 .kpi-num small { color: var(--color-text-3); font-size: var(--text-caption); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .kpi-num strong { font-size: var(--text-lead); font-weight: 800; }

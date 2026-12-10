@@ -1829,24 +1829,60 @@ const CONTRACT_STATUSES = ["piloto", "activo", "cancelado"];
 const SETTA_COST_CATEGORIES = ["nomina", "ventas", "infraestructura", "herramientas", "marketing", "otros"];
 // CAC: what winning a gym costs, from the last three complete months.
 const CAC_MONTHS = 3;
-// Fixed targets of SETTA's scorecard, each with where it comes from.
-// Each one also says what to decide when it is below target (decision).
+// SETTA's Balanced Scorecard (Kaplan & Norton): the strategy in one sentence,
+// the strategic objectives of each perspective with the objectives they drive
+// (the strategy map, read from bottom to top) and, per objective, its
+// indicators. Each indicator is a result (lag) or a driver (lead), has a fixed
+// target with its basis and the initiative the owner of SETTA starts when it is
+// below target. Everything is measured from SETTA's own database.
+const SETTA_STRATEGY = "Ser la app de entrenamiento con marca propia de los gimnasios independientes del Ecuador: ganar gimnasios con pilotos que prueban uso real, retenerlos porque sus socios entrenan con SETTA y crecer con un costo de servir bajo.";
+const SETTA_OBJECTIVES = [
+  { id: "F1", perspective: "Financiera", name: "Crecer los ingresos de forma rentable", drives: [] },
+  { id: "C1", perspective: "Cliente", name: "Ganar gimnasios en el mercado objetivo", drives: ["F1"] },
+  { id: "C2", perspective: "Cliente", name: "Retener a los gimnasios clientes", drives: ["F1"] },
+  { id: "P1", perspective: "Procesos internos", name: "Convertir pilotos en clientes", drives: ["C1"] },
+  { id: "P2", perspective: "Procesos internos", name: "Vender con un costo de adquisición bajo", drives: ["C1", "F1"] },
+  { id: "P3", perspective: "Procesos internos", name: "Mantener sanos a los gimnasios clientes", drives: ["C2"] },
+  { id: "A1", perspective: "Aprendizaje y crecimiento", name: "Un producto que crea hábito de entrenamiento", drives: ["P1", "P3"] },
+  { id: "A2", perspective: "Aprendizaje y crecimiento", name: "Una plataforma escalable y con IA", drives: ["P3", "F1"] },
+];
 const SETTA_TARGETS = {
-  yearRevenue: { target: 1, better: "higher", basis: "El año se paga solo: lo cobrado en los últimos 12 meses (licencias + fees) cubre los costos de esos 12 meses.",
-    decision: "Cobrar lo pendiente, cerrar los pilotos con fecha de decisión y no sumar costos fijos hasta cubrir el año." },
-  mrrGrowth: { target: 0.1, better: "higher", basis: "Referencia de SaaS en etapa temprana: 10 % o más al mes (unas 3 veces al año).",
-    decision: "Mover el gasto de marketing al canal que trajo los últimos clientes y pedir referidos a los gimnasios que ya pagan." },
-  grossMargin: { target: 0.75, better: "higher", basis: "En SaaS el margen bruto sano está entre 75 % y 80 %: servir a un cliente cuesta poco frente a lo que paga.",
-    decision: "Revisar infraestructura y herramientas por gimnasio (Cloudflare, Claude, GitHub, Figma) y limitar el uso del Coach con IA." },
-  coverage: { target: 1, better: "higher", basis: "Punto de equilibrio: el ingreso recurrente del mes cubre los costos del mes.",
-    decision: "Si no cubre, cada gimnasio nuevo vale más que recortar: calcular cuántos faltan (costos − MRR) ÷ 300 y fijarlo como meta comercial del mes." },
-  cacPayback: { target: 12, better: "lower", basis: "En SaaS, menos de 12 meses es el cuartil superior; la mediana de las empresas que venden a pymes ronda 18 meses (KeyBanc e ICONIQ, citados por terceros).", decision: "Cortar las campañas que no trajeron pilotos y vender por referidos y demos en persona, que cuestan menos." },
-  churn: { target: 0.03, better: "lower", basis: "Las empresas SaaS que venden a pymes pierden entre 3 % y 7 % de clientes al mes (Vena, Vitally); la meta es el extremo bajo.", decision: "Llamar al dueño del gimnasio que cancela o baja de uso, y revisar su adopción y entrenadores antes de la renovación." },
-  conversion: { target: 0.5, better: "higher", basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar (la hoja de ruta pide el sí del dueño al terminar el piloto).", decision: "Dar al piloto una meta de uso medible y una reunión de cierre con el dueño; no abrir pilotos sin esa fecha." },
-  activation: { target: 0.4, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: 40 % de los socios nuevos registra una sesión en sus primeros 7 días.", decision: "Que el entrenador registre con el socio nuevo su primera sesión en el gimnasio y le asigne una rutina el primer día." },
-  adoption: { target: 0.2, better: "higher", basis: "Estándar de SETTA: 1 de cada 5 usuarios declarados por el gimnasio usa la app cada mes.", decision: "Hacer con el gimnasio una campaña de alta (código QR en recepción, invitación por WhatsApp) en los gimnasios bajo meta." },
-  habit: { target: 0.5, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: la mitad de los socios activos registra 2 o más sesiones por semana.", decision: "Activar recordatorios y retos semanales; el Coach con IA debe sugerir la próxima sesión." },
-  coaches: { target: 0.5, better: "higher", basis: "Hoja de ruta de SETTA: en la mayoría de los gimnasios los entrenadores asignan rutinas.", decision: "Capacitar a los entrenadores de los gimnasios sin rutinas asignadas (30 minutos) y mostrarles el panel del gimnasio." },
+  yearRevenue: { objective: "F1", kind: "Resultado", target: null, better: "higher",
+    basis: "Margen operativo de 20 %: los ingresos de 12 meses deben ser al menos 1,25 veces los costos de esos 12 meses (la meta en dólares cambia con los costos).",
+    decision: "Cobrar lo pendiente y no sumar costos fijos; fijar como meta comercial del trimestre los gimnasios que faltan: (meta − ingresos) ÷ (licencia + 3 fees)." },
+  mrrGrowth: { objective: "F1", kind: "Resultado", target: 0.1, better: "higher",
+    basis: "Referencia de SaaS en etapa temprana: el MRR crece 10 % o más al mes (unas 3 veces al año).",
+    decision: "Subir la meta de pilotos del mes siguiente y pedir a cada gimnasio cliente un referido; mover el presupuesto de marketing al canal que trajo los últimos clientes." },
+  grossMargin: { objective: "F1", kind: "Resultado", target: 0.75, better: "higher",
+    basis: "Margen bruto sano de un SaaS: 75 % a 80 % (referencia ejecutiva de SaaS B2B; ver fuentes).",
+    decision: "Renegociar o cambiar de plan las herramientas (Cloudflare, Claude, GitHub, Figma) y bajar el tope diario del Coach con IA." },
+  newGyms: { objective: "C1", kind: "Resultado", target: 3, better: "higher",
+    basis: "Plan comercial de SETTA: un gimnasio nuevo pagando por mes, medido por trimestre.",
+    decision: "Agendar demos en persona con los gimnasios del mercado objetivo que no han probado SETTA y abrir pilotos con fecha de cierre." },
+  marketShare: { objective: "C1", kind: "Resultado", target: 0.25, better: "higher",
+    basis: "Cuota de mercado (medida central del cliente en Kaplan y Norton): un cuarto del mercado objetivo, el escenario base de la proyección, al cerrar el año.",
+    decision: "Si el mercado objetivo es mayor que la capacidad de venta, priorizar una ciudad (Quito) antes de abrir otra." },
+  nrr: { objective: "C2", kind: "Resultado", target: 0.9, better: "higher",
+    basis: "Retención de clientes (medida central del cliente en Kaplan y Norton). SaaS Capital 2025: mediana de SaaS B2B privado, NRR 101 % y retención bruta 91 %; con fee fijo NRR = retención bruta, la meta es 90 %.",
+    decision: "Reunión de renovación con cada gimnasio que canceló o está en riesgo; ofrecer capacitación a sus entrenadores antes de dar descuentos." },
+  conversion: { objective: "P1", kind: "Impulsor", target: 0.5, better: "higher",
+    basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar.",
+    decision: "Dar a cada piloto una meta de uso medible y una reunión de cierre con el dueño; no abrir pilotos sin esa fecha." },
+  cacPayback: { objective: "P2", kind: "Impulsor", target: 12, better: "lower",
+    basis: "Bessemer: menos de 12 meses para SaaS que vende a pymes; la mediana del SaaS B2B ronda 15 a 20 meses.",
+    decision: "Cortar las campañas que no trajeron pilotos y vender por referidos y demos en persona, que cuestan menos." },
+  healthyGyms: { objective: "P3", kind: "Impulsor", target: 0.8, better: "higher",
+    basis: "Estándar de SETTA: 8 de cada 10 gimnasios clientes con uso estable y entrenadores activos; un gimnasio que pierde uso es el que no renueva.",
+    decision: "Visitar este mes los gimnasios en riesgo (aparecen en la nota): revisar con el dueño por qué cae el uso y capacitar a sus entrenadores." },
+  habit: { objective: "A1", kind: "Impulsor", target: 0.5, better: "higher",
+    basis: "Hoja de ruta de SETTA: la mitad de los socios activos registra 2 o más sesiones por semana.",
+    decision: "Priorizar en el producto recordatorios, retos semanales y que el Coach con IA sugiera la próxima sesión." },
+  coachUse: { objective: "A2", kind: "Impulsor", target: 0.15, better: "higher",
+    basis: "Meta de lanzamiento propuesta por SETTA para el primer trimestre del Coach con IA; se revisa con el primer dato real.",
+    decision: "Mostrar el Coach en la pantalla de inicio y en la sesión; si el uso es alto pero no mejora el hábito, revisar sus respuestas." },
+  servingCost: { objective: "A2", kind: "Impulsor", target: 45, better: "lower",
+    basis: "Servir a un gimnasio debe costar como mucho 15 % del fee de US$ 300 (margen de 85 % por cliente).",
+    decision: "Pasar el Coach a un modelo más barato o bajar su tope, y revisar planes de herramientas por cantidad de gimnasios." },
 };
 
 function isSettaAdmin(env, user) {
@@ -2134,38 +2170,62 @@ async function adminOverview(env) {
   // Pilots that already ended one way or the other: they started paying, or were cancelled before paying.
   const decided = list.filter((c) => c.pilot_start && (c.start_date || c.status === "cancelado"));
   const converted = decided.filter((c) => c.start_date).length;
-  const kpi = (id, perspective, name, value, unit, note, extra = {}) => {
+  const kpi = (id, name, value, unit, note, extra = {}) => {
     const rule = SETTA_TARGETS[id];
-    const met = value === null ? null : rule.better === "higher" ? value >= rule.target : value <= rule.target;
-    return { id, perspective, name, value, unit, target: rule.target, better: rule.better, met, basis: rule.basis, decision: rule.decision, note, ...extra };
+    const objective = SETTA_OBJECTIVES.find((o) => o.id === rule.objective);
+    const target = extra.target ?? rule.target;
+    const met = value === null || target === null ? null : rule.better === "higher" ? value >= target : value <= target;
+    return { id, perspective: objective.perspective, objective: objective.id, kind: rule.kind, name, value, unit, better: rule.better, basis: rule.basis, decision: rule.decision, note, ...extra, target, met };
   };
+  const usd = (value) => `US$ ${Math.round(value).toLocaleString("en-US")}`;
   const year = await settaYear(env, reference);
   // MRR growth: compound monthly rate over the last 6 complete months (from the first month with MRR).
   const growthRows = series.filter((row) => row.complete).slice(-7);
   const firstPaid = growthRows.findIndex((row) => row.mrr > 0);
   const span = firstPaid === -1 ? 0 : growthRows.length - 1 - firstPaid;
   const mrrGrowth = span >= 2 ? (growthRows.at(-1).mrr / growthRows[firstPaid].mrr) ** (1 / span) - 1 : null;
+  // Net revenue retention over 6 months: today's MRR of the gyms that paid 6 months ago ÷ their MRR then.
+  const cohortMonth = monthShift(reference, -6);
+  const cohort = list.filter((c) => payingIn(c, cohortMonth));
+  const cohortThen = cohort.reduce((sum, c) => sum + c.monthly_fee_cents, 0);
+  const cohortNow = cohort.filter((c) => payingIn(c, reference)).reduce((sum, c) => sum + c.monthly_fee_cents, 0);
+  const market = await env.SETTA_DB.prepare("SELECT gyms FROM setta_market WHERE scenario = 'base'").first();
+  const health = await settaGymHealth(env, list, reference);
+  const clients = list.filter((c) => payingIn(c, reference) || pilotIn(c, reference)).length;
+  const serving = costRows.filter((row) => row.month === reference && (row.category === "infraestructura" || row.category === "herramientas"))
+    .reduce((sum, row) => sum + row.amount, 0);
+  const servingKnown = costRows.some((row) => row.month === reference);
+  const coach = await settaCoachUse(env, reference);
   const kpis = [
-    kpi("yearRevenue", "Financiera", "Ingresos del año frente a sus costos", year.costs ? year.revenue / year.costs : null, "ratio",
-      `Cobrado de ${monthLabelEs(year.from)} a ${monthLabelEs(year.to)}: US$ ${year.revenue.toLocaleString("en-US")} (licencias US$ ${year.licenses.toLocaleString("en-US")} + fees US$ ${year.fees.toLocaleString("en-US")}) ÷ costos US$ ${year.costs.toLocaleString("en-US")}.`,
-      { year }),
-    kpi("mrrGrowth", "Financiera", "Crecimiento mensual del MRR", mrrGrowth, "pct",
-      `Tasa compuesta de los últimos ${span || 6} meses completos: de US$ ${firstPaid === -1 ? 0 : growthRows[firstPaid].mrr} a US$ ${growthRows.at(-1)?.mrr ?? 0} al mes.`),
-    kpi("grossMargin", "Financiera", "Margen bruto del año", year.revenue ? (year.revenue - year.serving) / year.revenue : null, "pct",
-      `(Cobrado − costo de servir) ÷ cobrado, en 12 meses. Costo de servir = infraestructura + herramientas: US$ ${year.serving.toLocaleString("en-US")}.`),
-    kpi("coverage", "Financiera", "Cobertura de costos", ref.coverage, "ratio", "Ingreso recurrente del mes (MRR) ÷ costos del mes. 100 % es el punto de equilibrio."),
-    kpi("cacPayback", "Financiera", "Recuperación del costo de conseguir un gimnasio (CAC payback)", payback, "months",
-      `CAC = costos de ventas y marketing de los últimos ${CAC_MONTHS} meses ÷ gimnasios que empezaron a pagar en esos meses; payback = CAC ÷ fee mensual promedio de esos gimnasios.`,
+    kpi("yearRevenue", "Ingresos de los últimos 12 meses", year.costs ? year.revenue : null, "usd",
+      `Cobrado de ${monthLabelEs(year.from)} a ${monthLabelEs(year.to)}: licencias ${usd(year.licenses)} + fees ${usd(year.fees)}. Costos del período: ${usd(year.costs)}; margen operativo ${year.revenue ? Math.round((year.result / year.revenue) * 100) : 0} %.`,
+      { year, target: year.costs ? year.costs * 1.25 : null }),
+    kpi("mrrGrowth", "Crecimiento mensual del MRR", mrrGrowth, "pct",
+      `Tasa compuesta de los últimos ${span || 6} meses completos: de ${usd(firstPaid === -1 ? 0 : growthRows[firstPaid].mrr)} a ${usd(growthRows.at(-1)?.mrr ?? 0)} al mes.`),
+    kpi("grossMargin", "Margen bruto de 12 meses", year.revenue ? (year.revenue - year.serving) / year.revenue : null, "pct",
+      `(Ingresos − costo de servir) ÷ ingresos. Costo de servir = infraestructura + herramientas: ${usd(year.serving)}.`),
+    kpi("newGyms", "Gimnasios nuevos pagando (último trimestre)", window.length, "count",
+      `Gimnasios que empezaron a pagar en los últimos ${CAC_MONTHS} meses completos.`),
+    kpi("marketShare", "Cuota del mercado objetivo", market?.gyms ? clients / market.gyms : null, "pct",
+      market?.gyms ? `Gimnasios clientes (pagando o en piloto): ${clients} de ${market.gyms} del mercado objetivo (escenario base de la proyección).` : "Registra el tamaño del mercado en la pestaña Proyección."),
+    kpi("nrr", "Retención de ingresos (NRR a 6 meses)", cohortThen ? cohortNow / cohortThen : null, "pct",
+      `MRR de hoy de los ${cohort.length} gimnasios que pagaban en ${monthLabelEs(cohortMonth)} ÷ su MRR de entonces.`),
+    kpi("conversion", "Conversión de pilotos a clientes", share(converted, decided.length), "pct",
+      `Pilotos que pasaron a pagar ÷ pilotos ya terminados: ${converted} de ${decided.length}.`, { month: current }),
+    kpi("cacPayback", "Meses para recuperar el costo de conseguir un gimnasio (CAC payback)", payback, "months",
+      `CAC = ventas y marketing de los últimos ${CAC_MONTHS} meses ÷ gimnasios que empezaron a pagar en esos meses${cac !== null ? ` = ${usd(cac)}` : ""}; payback = CAC ÷ fee mensual.`,
       { cac, newClients: window.length, months: CAC_MONTHS }),
-    kpi("churn", "Cliente", "Churn de gimnasios", ref.churn, "pct", "Gimnasios que cancelaron en el mes ÷ gimnasios que pagaban el mes anterior."),
-    kpi("conversion", "Cliente", "Conversión de pilotos", share(converted, decided.length), "pct", "Pilotos que pasaron a pagar ÷ pilotos ya terminados.", { month: current, count: `${converted} de ${decided.length}` }),
-    kpi("activation", "Procesos internos", "Activación de socios nuevos", ref.activation, "pct", "Socios nuevos de los gimnasios clientes que registran una sesión en sus primeros 7 días."),
-    kpi("adoption", "Procesos internos", "Adopción de la app", ref.adoption, "pct", "Socios que registraron al menos una sesión en el mes ÷ usuarios declarados en los contratos."),
-    kpi("habit", "Aprendizaje y crecimiento", "Hábito de registro", ref.habit, "pct", "Socios activos con 8 o más sesiones registradas en el mes ÷ socios activos."),
-    kpi("coaches", "Aprendizaje y crecimiento", "Gimnasios con entrenadores activos", ref.coachShare, "pct", "Gimnasios clientes donde un entrenador asignó al menos una rutina en el mes ÷ gimnasios clientes."),
+    kpi("healthyGyms", "Gimnasios clientes sanos", health.share, "pct",
+      `Sano: sus socios activos del mes son al menos 90 % del promedio de los 3 meses anteriores y un entrenador asignó rutinas en el mes. ${health.atRisk.length ? `En riesgo: ${health.atRisk.join(", ")}.` : "Ninguno en riesgo."}`,
+      { atRisk: health.atRisk }),
+    kpi("habit", "Socios con hábito de entrenamiento", ref.habit, "pct", "Socios activos de los gimnasios clientes con 8 o más sesiones registradas en el mes ÷ socios activos."),
+    kpi("coachUse", "Socios que usan el Coach con IA", coach.users === null || !ref.activeUsers ? null : coach.users / ref.activeUsers, "pct",
+      coach.users === null ? "Sin datos todavía: el Coach con IA se lanza con este despliegue." : `Socios que le hicieron al menos una pregunta en el mes ÷ socios activos (${coach.users} de ${ref.activeUsers}).`),
+    kpi("servingCost", "Costo de servir por gimnasio al mes", servingKnown && clients ? serving / clients : null, "usd",
+      `(Infraestructura + herramientas del mes) ÷ gimnasios clientes: ${usd(serving)} ÷ ${clients}.`),
   ];
   return json({
-    today, referenceMonth: reference, months: series, kpis, costs: costRows, costCategories: SETTA_COST_CATEGORIES,
+    today, referenceMonth: reference, months: series, kpis, strategy: SETTA_STRATEGY, objectives: SETTA_OBJECTIVES, costs: costRows, costCategories: SETTA_COST_CATEGORIES,
     tiers: SETTA_TIERS.map((tier) => ({ upTo: Number.isFinite(tier.upTo) ? tier.upTo : null, license: tier.license, fee: tier.fee })),
     totals: {
       payingGyms: list.filter((c) => payingIn(c, current)).length,
@@ -2183,6 +2243,49 @@ function monthLabelEs(ym) {
 
 // The last 12 complete months up to the reference month: what SETTA collected
 // (licenses and fees), what it spent and what serving the gyms cost.
+// A client gym is healthy in a month when its active members are at least 90 %
+// of its average of the 3 months before (or it has active members, if it is new)
+// and one of its coaches assigned routines that month.
+async function settaGymHealth(env, list, reference) {
+  const paying = list.filter((c) => payingIn(c, reference));
+  if (!paying.length) return { share: null, atRisk: [] };
+  const from = `${monthShift(reference, -3)}-01`;
+  const [usage, coaches, names] = await Promise.all([
+    gymUsageByMonth(env, from, monthEnd(reference)),
+    env.SETTA_DB.prepare(
+      `SELECT DISTINCT r.gym_id FROM gym_routine_assignments a JOIN gym_routines r ON r.id = a.routine_id
+       WHERE substr(a.assigned_at, 1, 7) = ?`,
+    ).bind(reference).all(),
+    env.SETTA_DB.prepare("SELECT g.id, g.name FROM gyms g JOIN setta_contracts c ON c.gym_id = g.id").all(),
+  ]);
+  const coached = new Set(coaches.results.map((row) => row.gym_id));
+  const name = new Map(names.results.map((row) => [row.id, row.name]));
+  const active = (gymId, ym) => usage.activity.find((row) => row.gym_id === gymId && row.ym === ym)?.active ?? 0;
+  const atRisk = [];
+  for (const c of paying) {
+    const before = [1, 2, 3].map((k) => monthShift(reference, -k)).filter((ym) => payingIn(c, ym) || pilotIn(c, ym));
+    const average = before.length ? before.reduce((sum, ym) => sum + active(c.gym_id, ym), 0) / before.length : 0;
+    const now = active(c.gym_id, reference);
+    const stable = average ? now >= 0.9 * average : now > 0;
+    if (!stable || !coached.has(c.gym_id)) atRisk.push(name.get(c.gym_id) || `Gimnasio ${c.gym_id}`);
+  }
+  return { share: (paying.length - atRisk.length) / paying.length, atRisk };
+}
+
+// Members of client gyms who asked the AI Coach at least once in the month;
+// null while nobody has used it yet.
+async function settaCoachUse(env, month) {
+  const any = await env.SETTA_DB.prepare("SELECT 1 FROM coach_usage LIMIT 1").first();
+  if (!any) return { users: null };
+  const row = await env.SETTA_DB.prepare(
+    `SELECT COUNT(DISTINCT cu.user_id) AS users FROM coach_usage cu
+     JOIN gym_members gm ON gm.user_id = cu.user_id AND gm.role = 'member'
+     JOIN setta_contracts c ON c.gym_id = gm.gym_id
+     WHERE substr(cu.day, 1, 7) = ?`,
+  ).bind(month).first();
+  return { users: row?.users ?? 0 };
+}
+
 async function settaYear(env, reference) {
   const from = monthShift(reference, -11);
   const db = env.SETTA_DB;

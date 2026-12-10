@@ -1966,7 +1966,7 @@ function adminStatus(panel, label) {
 function renderAdmin() {
   const titles = {
     "admin-summary": ["Resumen", "Cómo va SETTA como empresa: clientes, ingreso recurrente, costos y su Balanced Scorecard."],
-    "admin-forecast": ["Proyección", "Cuántos gimnasios adoptarán SETTA en los próximos 12 meses según el modelo de difusión de Bass, y lo que eso significa en ingresos y en la meta de ventas."],
+    "admin-forecast": ["Proyección", "Ingresos y gimnasios de los próximos 12 meses con el modelo que mejor predijo los meses ya cerrados, y el techo de mercado según el modelo de difusión de Bass."],
     "admin-gyms": ["Gimnasios", "Todos los gimnasios que usan SETTA, su contrato y cuánto usan la app."],
     "admin-charges": ["Cobros", "Licencias y fees de mantenimiento que SETTA cobra a cada gimnasio."],
     "admin-costs": ["Costos", "Lo que le cuesta a SETTA operar cada mes."],
@@ -2020,17 +2020,21 @@ function renderAdminSummary() {
       ${rows.slice().reverse().map((row) => `<div class="money-row" role="row"><span role="cell">${monthLabel(row.month)}${row.complete ? "" : " (en curso)"}</span><span role="cell">${row.payingGyms}${row.pilotGyms ? ` +${row.pilotGyms}p` : ""}</span><span role="cell">${money(row.mrr)}</span><span role="cell">${row.revenue ? money(row.revenue) : "—"}</span><span role="cell">${row.costs === null ? "—" : money(row.costs)}</span><span role="cell" class="${row.result !== null && row.result < 0 ? "is-negative" : ""}">${row.result === null ? "—" : money(row.result)}</span></div>`).join("")}
     </div>
     <p class="chart-note">«+Np»: gimnasios en piloto ese mes. Cobrado incluye licencias y fees pagados. Resultado = cobrado − costos.</p></section>`;
+  const strategy = data.objectives ? `<section class="card strategy-card"><p class="section-label">ESTRATEGIA Y MAPA ESTRATÉGICO</p><h2>Qué tiene que pasar para que SETTA gane</h2>
+    <p class="strategy-statement">${escapeHtml(data.strategy)}</p>
+    <div class="strategy-map">${PERSPECTIVES.map(([name]) => `<div class="strategy-layer"><small>${name.toUpperCase()}</small><div class="strategy-objectives">${data.objectives.filter((o) => o.perspective === name).map((o) => `<span class="strategy-objective"><b>${o.id}</b> ${escapeHtml(o.name)}${o.drives.length ? `<em>→ ${o.drives.join(", ")}</em>` : ""}</span>`).join("")}</div></div>`).join("")}</div>
+    <p class="chart-note">Cada flecha es una hipótesis de causa y efecto: si el objetivo de abajo mejora, el de arriba debería mejorar. Se revisa cada trimestre con los datos; si un impulsor está en meta y su resultado no, la hipótesis está mal y se cambia.</p></section>` : "";
   const scorecard = renderScorecard({ ...data, today: data.today }, {
     label: "BALANCED SCORECARD DE SETTA",
-    lead: "Se lee de abajo hacia arriba: entrenadores que usan SETTA y socios con hábito hacen que los nuevos se activen y la app se adopte; eso retiene a los gimnasios clientes y convierte los pilotos, y los clientes pagan los costos de SETTA.",
+    lead: "Cada perspectiva responde una pregunta del dueño de SETTA. Los indicadores de resultado dicen si se logró el objetivo; los impulsores avisan antes y cada uno trae la iniciativa a lanzar si queda bajo meta.",
     questions: {
-      "Financiera": "¿Los ingresos del año cubren los costos, crecen cada mes y dejan margen?",
-      "Cliente": "¿Los gimnasios se quedan y los pilotos se convierten en clientes?",
-      "Procesos internos": "¿Los socios de los gimnasios clientes empiezan y siguen usando la app?",
-      "Aprendizaje y crecimiento": "¿Entrenadores y socios crean el hábito que sostiene todo?",
+      "Financiera": "¿SETTA gana más de lo que gasta y el ingreso recurrente crece?",
+      "Cliente": "¿Ganamos gimnasios del mercado objetivo y los retenemos?",
+      "Procesos internos": "¿Vendemos bien (pilotos que convierten, a bajo costo) y mantenemos sanos a los clientes?",
+      "Aprendizaje y crecimiento": "¿El producto crea hábito y la plataforma escala con IA y bajo costo?",
     },
   });
-  return tiles + yearCard + scorecard + chart + table;
+  return tiles + yearCard + strategy + scorecard + chart + table;
 }
 
 // Each Bass scenario keeps its color in every chart, card and table of the forecast.
@@ -2184,7 +2188,7 @@ function renderAdminForecast() {
     const cutAt = tail.findIndex((row) => row.month === bt.cut);
     const cutValue = tail[cutAt].mrr;
     return `<section class="card chart-card"><p class="section-label">¿QUÉ TAN CONFIABLE ES?</p><h2>Prueba hacia atrás</h2>
-      <p class="muted">Bass recibió solo los datos hasta ${monthLabel(bt.cut)} y predijo ${bt.months.map(monthLabel).join(", ")}, que ya pasaron. En junio y julio entraron 5 gimnasios: Bass lo leyó como el despegue de la curva y sobreestimó los meses siguientes, que fueron más lentos. Con tan pocos gimnasios, un mes bueno o malo mueve mucho el ajuste.</p>
+      <p class="muted">Bass recibió solo los datos hasta ${monthLabel(bt.cut)} y predijo ${bt.months.map(monthLabel).join(", ")}, que ya pasaron. Con tan pocos gimnasios, un mes bueno o malo mueve mucho el ajuste de Bass; por eso se compara con los otros modelos y se elige el de menor error.</p>
       ${lineChart({
         id: "bass-backtest", label: "Prueba hacia atrás: MRR real frente a Bass", months: tail.map((row) => row.month), divider: cutAt, dividerLabel: `Corte · ${monthLabel(bt.cut)}`, height: "sm",
         series: [
@@ -2212,7 +2216,26 @@ function renderAdminForecast() {
     </div>
     <p class="chart-note">Cada celda: MRR del mes y gimnasios nuevos que Bass espera ese mes. Ventas del año = fees + licencias.</p></section>`;
 
+  const winner = all.find((m) => m.id === best);
+  const recommended = winner && bt.cut && winner.mape !== null ? (() => {
+    const isFunnel = winner.id === "funnel";
+    const fp = winner.params || {};
+    const why = isFunnel
+      ? `SETTA vende a pocos gimnasios, uno por uno, con un piloto antes de cobrar. Por eso el modelo que mejor predice es el embudo: proyecta desde abajo lo que el equipo comercial hace cada mes (${number1(fp.newPilots)} pilotos nuevos al mes, ${percent(fp.conversion)} pasan a pagar, ${percent(fp.churn)} de los que pagan cancela al mes, fee de ${money(fp.fee)} y licencia promedio de ${money(fp.license)}).`
+      : `Es el modelo que menos se equivocó al predecir meses que ya pasaron.`;
+    return `<section class="card gym-stats-card" data-key="forecast-recommended"><p class="section-label">MODELO RECOMENDADO · PRÓXIMOS 12 MESES</p><h2>${escapeHtml(winner.label)}: el que mejor predice a SETTA</h2>
+      <p class="muted">${why} En la prueba hacia atrás (datos hasta ${monthLabel(bt.cut)}, predicción de ${bt.months.map(monthLabel).join(", ")}) se equivocó en promedio ${percent(winner.mape)}, menos que los demás modelos.</p>
+      <div class="gym-stats">
+        <div><small>MRR EN ${monthLabel(lastFuture).toUpperCase()}</small><strong>${money(winner.endMrr)}</strong><span>hoy ${money(ref.mrr)} · ${number1(winner.endClients)} gimnasios pagando</span></div>
+        <div><small>VENTAS DEL AÑO</small><strong>${fmtShort(winner.sales)}</strong><span>licencias + fees · ${winner.growth === null ? "" : `${winner.growth >= 0 ? "+" : ""}${percent(winner.growth)} vs. año pasado`}</span></div>
+        <div class="${winner.meetsGoal ? "is-good" : "is-risk"}"><small>META +${goalPct} %</small><strong>${winner.meetsGoal ? "Cumple" : "No cumple"}</strong><span>meta ${fmtShort(goal.target)}</span></div>
+        <div class="${winner.breakeven ? "is-good" : "is-risk"}"><small>EQUILIBRIO</small><strong>${winner.breakeven ? monthLabel(winner.breakeven) : "No en 12 meses"}</strong><span>MRR ≥ costos del mes</span></div>
+      </div>
+      <p class="chart-note">${isFunnel ? "El embudo no sabe cuándo se acaba el mercado: Bass, abajo, pone ese techo. Úsalos juntos: el embudo para el plan y el presupuesto del año, Bass para saber hasta dónde puede crecer SETTA." : "Bass y los demás modelos quedan abajo para comparar."}</p></section>`;
+  })() : "";
+
   return `${tiles}
+    ${recommended}
     ${explainer}
     ${broken.map((m) => `<div class="notice warning">${escapeHtml(m.scenario)}: ${escapeHtml(m.error)}</div>`).join("")}
     <section class="card chart-card"><p class="section-label">ADOPCIÓN · CURVA DE BASS</p><h2>Gimnasios nuevos por mes</h2>
@@ -2502,6 +2525,7 @@ function renderFinance(gym) {
 function kpiValue(kpi, value = kpi.value) {
   if (value === null || value === undefined) return "—";
   if (kpi.unit === "months") return `${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(value)} meses`;
+  if (kpi.unit === "count") return formatNumber(value);
   return kpi.unit === "usd" ? money(value, 2) : percent(value);
 }
 
@@ -2510,17 +2534,24 @@ function renderScorecard(data, options = {}) {
   const measured = data.kpis.filter((kpi) => kpi.met !== null).length;
   const groups = PERSPECTIVES.map(([name, defaultQuestion]) => {
     const question = options.questions?.[name] || defaultQuestion;
-    const rows = data.kpis.filter((kpi) => kpi.perspective === name).map((kpi) => {
+    const kpiRow = (kpi) => {
       const status = kpi.met === null ? ["none", "Sin datos"] : kpi.met ? ["ok", "En meta"] : ["bad", "Bajo meta"];
       const target = kpi.target === null ? "—" : `${kpi.better === "higher" ? "≥" : "≤"} ${kpiValue(kpi, kpi.target)}`;
       const period = kpi.month ? (kpi.month === data.today.slice(0, 7) ? "hoy" : `altas de ${monthLabel(kpi.month)}`) : monthLabel(data.referenceMonth);
       return `<article class="kpi-row" data-key="kpi:${kpi.id}">
-        <div class="kpi-main"><strong>${escapeHtml(kpi.name)}</strong><small>${escapeHtml(kpi.note)}</small><small class="kpi-basis">Meta: ${escapeHtml(kpi.basis)}</small>${kpi.decision ? `<small class="kpi-decision${kpi.met === false ? " is-due" : ""}">${kpi.met === false ? "Decisión ahora" : "Si baja de la meta"}: ${escapeHtml(kpi.decision)}</small>` : ""}</div>
+        <div class="kpi-main"><strong>${escapeHtml(kpi.name)}</strong>${kpi.kind ? `<small class="kpi-kind">${kpi.kind === "Resultado" ? "Indicador de resultado" : "Indicador impulsor"}</small>` : ""}<small>${escapeHtml(kpi.note)}</small><small class="kpi-basis">Meta: ${escapeHtml(kpi.basis)}</small>${kpi.decision ? `<small class="kpi-decision${kpi.met === false ? " is-due" : ""}">${kpi.met === false ? "Decisión ahora" : "Si baja de la meta"}: ${escapeHtml(kpi.decision)}</small>` : ""}</div>
         <div class="kpi-num"><small>${escapeHtml(period)}</small><strong>${kpiValue(kpi)}</strong></div>
         <div class="kpi-num"><small>META</small><span>${target}</span></div>
         <span class="kpi-status is-${status[0]}">${status[1]}</span>
       </article>`;
-    }).join("");
+    };
+    const own = data.kpis.filter((kpi) => kpi.perspective === name);
+    const rows = data.objectives
+      ? data.objectives.filter((o) => o.perspective === name).map((o) => {
+        const drives = o.drives.map((id) => data.objectives.find((x) => x.id === id)).filter(Boolean);
+        return `<div class="kpi-objective" data-key="objective:${o.id}"><p class="kpi-objective-head"><span class="objective-id">${o.id}</span><strong>${escapeHtml(o.name)}</strong></p>${drives.length ? `<small class="objective-drives">Impulsa → ${drives.map((x) => `${x.id} ${escapeHtml(x.name)}`).join(" · ")}</small>` : ""}${own.filter((kpi) => kpi.objective === o.id).map(kpiRow).join("")}</div>`;
+      }).join("")
+      : own.map(kpiRow).join("");
     return `<div class="kpi-group"><p class="section-label">${name.toUpperCase()}</p><p class="kpi-question">${question}</p>${rows}</div>`;
   }).join("");
   return `<section class="card scorecard-card">
