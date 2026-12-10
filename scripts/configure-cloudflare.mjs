@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
-const databaseName = "setta-production";
+const databaseName = "setta-antigravity";
 const workersSubdomain = "setta-bernymoncayo";
 const configPath = new URL("../wrangler.jsonc", import.meta.url);
 

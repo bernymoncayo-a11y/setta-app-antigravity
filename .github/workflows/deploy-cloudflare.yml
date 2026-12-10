@@ -1,4 +1,4 @@
-name: Deploy SETTA to Cloudflare
+name: Deploy SETTA (antigravity) to Cloudflare
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: setta-production
+  group: setta-antigravity
   cancel-in-progress: false
 
 jobs:
@@ -46,3 +46,18 @@ jobs:
 
       - name: Deploy SETTA
         run: npx wrangler deploy
+
+      # Secrets of the Worker, copied from the repository's Actions secrets.
+      # A missing secret is skipped: the app hides what needs it.
+      - name: Set Worker secrets
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SETTA_ADMIN_EMAILS: ${{ secrets.SETTA_ADMIN_EMAILS }}
+        run: |
+          for name in ANTHROPIC_API_KEY SETTA_ADMIN_EMAILS; do
+            if [ -n "${!name}" ]; then
+              printf '%s' "${!name}" | npx wrangler secret put "$name"
+            else
+              echo "$name not set; skipped"
+            fi
+          done
