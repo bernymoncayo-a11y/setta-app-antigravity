@@ -1867,7 +1867,7 @@ function coachRules(data, question, today) {
     const key = s.exercise_slug || coachNorm(s.exercise);
     if (!ex.has(key)) ex.set(key, { key, name: s.exercise, group: coachNorm(s.muscle_group), sessions: new Map() });
     const e = ex.get(key);
-    if (!e.sessions.has(w.id)) e.sessions.set(w.id, { date: w.workout_date, sets: [] });
+    if (!e.sessions.has(w.id)) e.sessions.set(w.id, { id: w.id, date: w.workout_date, sets: [] });
     e.sessions.get(w.id).sets.push({ weight: Number(s.weight), reps: Number(s.reps), rir: Number(s.rir) });
   }
   const list = [...ex.values()].map((e) => {
@@ -1877,8 +1877,8 @@ function coachRules(data, question, today) {
     return { ...e, sessions, count: sessions.length };
   }).sort((a, b) => b.count - a.count);
 
-  const advice = (e) => {
-    const last = e.sessions[0];
+  const advice = (e, workoutId = null) => {
+    const last = (workoutId && e.sessions.find((x) => x.id === workoutId)) || e.sessions[0];
     const work = last.sets.filter((x) => x.weight >= last.top * 0.9);
     const minRir = Math.min(...work.map((x) => x.rir));
     const reps = Math.round(work.reduce((s, x) => s + x.reps, 0) / work.length);
@@ -2006,7 +2006,7 @@ function coachRules(data, question, today) {
     const exercises = [];
     for (const s of data.sets) if (s.workout_id === lastOf.id && !exercises.includes(s.exercise_slug || coachNorm(s.exercise))) exercises.push(s.exercise_slug || coachNorm(s.exercise));
     const rows = exercises.map((k) => list.find((e) => e.key === k)).filter(Boolean).map((e) => {
-      const a = advice(e);
+      const a = advice(e, lastOf.id);
       return `- **${e.name}** — ${a.sets} × ${a.reps} @ RIR 2 — **${fmt(a.next)}**${a.next > a.last.top ? " ↑" : a.next < a.last.top ? " ↓" : " ="}`;
     });
     return `### Tu próxima sesión: ${pick}\nEs la que más tiempo llevas sin repetir (última: ${dd(lastOf.workout_date)}).\n${rows.join("\n")}\n\n↑ subes · = repites buscando una rep más · ↓ bajas para recuperar técnica.\n\n**Hoy:** ${rows.length} ejercicios, unos ${Math.round(rows.length * 13 + 10)} minutos. Calienta con 2–3 series de aproximación en el primero.${nudge()}`;
