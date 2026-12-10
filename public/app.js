@@ -113,6 +113,8 @@ const state = {
   admin: emptyAdmin(),
   authMode: "login",
   modal: null,
+  coachEnabled: false,
+  coach: { messages: [], draft: "", sending: false, error: null },
   tutorialStep: 0,
   tutorialSnapshot: null,
   profileStep: 0,
@@ -688,6 +690,7 @@ async function boot() {
   try {
     const me = await api("/api/auth/me").catch((error) => error.data || {});
     state.recovery = Boolean(me.passwordRecovery);
+    state.coachEnabled = Boolean(me.coach);
     // A recovery link goes first: it asks for the new password even when this
     // browser still has a session.
     if (state.resetToken) {
@@ -1990,6 +1993,14 @@ function renderAdminSummary() {
       <div><small>MRR</small><strong>${money(totals.mrr)}</strong><span>fees de mantenimiento al mes</span>${sparkline(trend("mrr"), { format: (v) => money(v) })}</div>
       <div><small>ARR</small><strong>${money(totals.mrr * 12)}</strong><span>MRR × 12</span>${sparkline(rows.map((row) => row.mrr * 12), { format: (v) => money(v) })}</div>
     </div></section>`;
+  const year = totals.year;
+  const yearCard = year ? `<section class="card gym-stats-card"><p class="section-label">ÚLTIMOS 12 MESES · ${monthLabel(year.from).toUpperCase()} A ${monthLabel(year.to).toUpperCase()}</p><h2>Ingresos del año de operación</h2>
+    <div class="gym-stats">
+      <div><small>LICENCIAS</small><strong>${money(year.licenses)}</strong><span>implementaciones cobradas</span></div>
+      <div><small>FEES</small><strong>${money(year.fees)}</strong><span>mantenimiento cobrado</span></div>
+      <div><small>INGRESOS</small><strong>${money(year.revenue)}</strong><span>licencias + fees</span></div>
+      <div><small>RESULTADO</small><strong class="${year.result < 0 ? "is-negative" : ""}">${money(year.result)}</strong><span>ingresos − costos (${money(year.costs)})</span></div>
+    </div></section>` : "";
   const ref = rows.find((row) => row.month === data.referenceMonth) || rows[rows.length - 1];
   const gap = ref.costs === null ? null : ref.costs - ref.mrr;
   const chart = `<section class="card chart-card"><p class="section-label">INGRESO RECURRENTE</p><h2>MRR frente a costos</h2>
@@ -2013,13 +2024,13 @@ function renderAdminSummary() {
     label: "BALANCED SCORECARD DE SETTA",
     lead: "Se lee de abajo hacia arriba: entrenadores que usan SETTA y socios con hábito hacen que los nuevos se activen y la app se adopte; eso retiene a los gimnasios clientes y convierte los pilotos, y los clientes pagan los costos de SETTA.",
     questions: {
-      "Financiera": "¿SETTA cobra lo que factura y cubre sus costos?",
+      "Financiera": "¿Los ingresos del año cubren los costos, crecen cada mes y dejan margen?",
       "Cliente": "¿Los gimnasios se quedan y los pilotos se convierten en clientes?",
       "Procesos internos": "¿Los socios de los gimnasios clientes empiezan y siguen usando la app?",
       "Aprendizaje y crecimiento": "¿Entrenadores y socios crean el hábito que sostiene todo?",
     },
   });
-  return tiles + scorecard + chart + table;
+  return tiles + yearCard + scorecard + chart + table;
 }
 
 // Each Bass scenario keeps its color in every chart, card and table of the forecast.
@@ -2504,7 +2515,7 @@ function renderScorecard(data, options = {}) {
       const target = kpi.target === null ? "—" : `${kpi.better === "higher" ? "≥" : "≤"} ${kpiValue(kpi, kpi.target)}`;
       const period = kpi.month ? (kpi.month === data.today.slice(0, 7) ? "hoy" : `altas de ${monthLabel(kpi.month)}`) : monthLabel(data.referenceMonth);
       return `<article class="kpi-row" data-key="kpi:${kpi.id}">
-        <div class="kpi-main"><strong>${escapeHtml(kpi.name)}</strong><small>${escapeHtml(kpi.note)}</small><small class="kpi-basis">Meta: ${escapeHtml(kpi.basis)}</small></div>
+        <div class="kpi-main"><strong>${escapeHtml(kpi.name)}</strong><small>${escapeHtml(kpi.note)}</small><small class="kpi-basis">Meta: ${escapeHtml(kpi.basis)}</small>${kpi.decision ? `<small class="kpi-decision${kpi.met === false ? " is-due" : ""}">${kpi.met === false ? "Decisión ahora" : "Si baja de la meta"}: ${escapeHtml(kpi.decision)}</small>` : ""}</div>
         <div class="kpi-num"><small>${escapeHtml(period)}</small><strong>${kpiValue(kpi)}</strong></div>
         <div class="kpi-num"><small>META</small><span>${target}</span></div>
         <span class="kpi-status is-${status[0]}">${status[1]}</span>
@@ -2935,6 +2946,77 @@ function memberRow(member, gym) {
     : `<article class="list-item member-row" data-key="member:${member.userId}">${inner}</article>`;
 }
 
+// SETTA Coach with AI: questions about technique, progression and routines,
+// answered with the member's own profile and recent sessions. The conversation
+// lives only in this tab; the server keeps no copy of it.
+const COACH_CONSENT_KEY = "setta-coach-consent";
+const COACH_SUGGESTIONS = [
+  "¿Cómo hago bien una sentadilla?",
+  "¿Cuándo debería subir de peso en press de banca?",
+  "Me estanqué en peso muerto, ¿qué cambio?",
+  "¿Qué significa RIR 2 y cómo lo calculo?",
+];
+
+function coachConsented() {
+  try { return localStorage.getItem(COACH_CONSENT_KEY) === "1"; } catch { return false; }
+}
+
+function renderProfileCoach() {
+  if (!state.coachEnabled) return "";
+  return `<div class="profile-coach" data-key="profile-coach"><span class="metric-icon">${icon("sparkles")}</span><div><strong>Pregúntale al Coach</strong><small>Técnica, progresión, RIR y recomendaciones con tus datos.</small></div><button class="btn" data-action="coach-open">Abrir chat</button></div>`;
+}
+
+function coachText(text) {
+  return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>");
+}
+
+function renderCoachModal() {
+  const chat = state.coach;
+  const consent = coachConsented();
+  const log = chat.messages.map((message, index) => `<div class="coach-msg is-${message.role}" data-key="coach-msg:${index}">${message.role === "assistant" ? `<span class="coach-avatar" aria-hidden="true">${icon("sparkles")}</span>` : ""}<p>${coachText(message.content)}</p></div>`).join("");
+  const empty = !chat.messages.length ? `<div class="coach-empty" data-key="coach-empty"><p class="muted">Pregunta como le preguntarías a tu entrenador. Ejemplos:</p><div class="coach-chips">${COACH_SUGGESTIONS.map((text) => `<button type="button" class="chip" data-action="coach-suggest" data-text="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}</div></div>` : "";
+  const body = consent
+    ? `<div class="coach-log" aria-live="polite">${empty}${log}${chat.sending ? '<div class="coach-msg is-assistant is-typing" data-key="coach-typing"><span class="coach-avatar" aria-hidden="true">' + icon("sparkles") + '</span><p>Pensando…</p></div>' : ""}</div>${chat.error ? `<div class="notice warning" data-key="coach-error">${escapeHtml(chat.error)}</div>` : ""}`
+    : `<div class="notice" data-key="coach-consent">Para responderte, el Coach envía tu pregunta, tu perfil (edad, peso, objetivo, experiencia y limitaciones que declaraste) y un resumen de tus últimas 8 sesiones a Anthropic, el proveedor de la IA. SETTA no guarda la conversación. No reemplaza a un médico ni a tu entrenador.</div>`;
+  const foot = consent
+    ? `<form id="coach-form" class="coach-form" novalidate><textarea data-coach-draft rows="2" maxlength="1500" placeholder="Escribe tu pregunta…" aria-label="Tu pregunta">${escapeHtml(chat.draft)}</textarea><button class="btn" type="submit" ${chat.sending ? "disabled" : ""} aria-label="Enviar">Enviar</button></form>`
+    : `<footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="profile">Ahora no</button><button type="button" class="btn" data-action="coach-consent">Entendido</button></footer>`;
+  return `<div class="modal-backdrop" data-key="backdrop:coach" data-exit data-dismiss><section class="modal coach-modal" role="dialog" aria-modal="true" aria-label="SETTA Coach">
+    <span class="sheet-grabber" aria-hidden="true"></span>
+    ${sheetHead("SETTA COACH · IA", "Pregúntale al Coach")}
+    <div class="modal-body coach-body">${body}</div>
+    ${foot}
+  </section></div>`;
+}
+
+async function sendCoach(text) {
+  const chat = state.coach;
+  const question = String(text ?? chat.draft).trim();
+  if (!question || chat.sending) return;
+  chat.messages.push({ role: "user", content: question });
+  chat.draft = "";
+  chat.error = null;
+  chat.sending = true;
+  render();
+  scrollCoach();
+  try {
+    const data = await api("/api/coach/chat", { method: "POST", body: JSON.stringify({ messages: chat.messages.slice(-12) }) });
+    chat.messages.push({ role: "assistant", content: data.reply });
+  } catch (error) {
+    chat.messages.pop();
+    chat.draft = question;
+    chat.error = error.message;
+  }
+  chat.sending = false;
+  render();
+  scrollCoach();
+}
+
+function scrollCoach() {
+  const log = document.querySelector(".coach-log");
+  if (log) log.scrollTop = log.scrollHeight;
+}
+
 function renderProfileGyms() {
   const rows = state.gyms.map((gym) => `<div class="profile-gym" data-key="profile-gym:${gym.id}"><span class="gym-swatch" data-style="--swatch:${escapeHtml(gym.brandColor)}" aria-hidden="true"></span><div><strong class="truncate">${escapeHtml(gym.name)}</strong><small>${ROLE_LABELS[gym.role]}</small></div><button class="btn ghost" data-action="gym-leave" data-gym-id="${gym.id}">Salir</button></div>`).join("");
   return `<div class="profile-gyms"><small>GIMNASIO</small>${rows || '<p class="muted">Aún no perteneces a un gimnasio.</p>'}<div class="profile-gym-actions"><button class="btn secondary" data-action="gym-join-open">Unirme con un código</button><button class="btn ghost" data-action="gym-create-open">Crear un gimnasio</button></div></div>`;
@@ -3010,6 +3092,7 @@ function renderModal() {
   if (state.modal === "calendar") return renderCalendarModal();
   if (state.modal === "calendar-day") return renderDayModal();
   if (state.modal === "profile") return renderProfileModal();
+  if (state.modal === "coach") return renderCoachModal();
   if (state.modal === "confirm-delete") return renderDeleteModal();
   if (state.modal === "tutorial") return renderTutorial();
   return "";
@@ -3028,7 +3111,7 @@ function renderProfileModal() {
   if (state.profile && !state.profileEditing) {
     const profile = state.profile;
     const goal = { strength:"Ganar fuerza", hypertrophy:"Ganar músculo", recomposition:"Recomposición", general:"Salud y constancia" }[profile.primaryGoal];
-    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatWeight(profile.weightKg, weightUnit(), 1)} · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana · pesos en ${weightUnit() === "lb" ? "libras" : "kilos"}</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div>${renderProfileGyms()}</div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
+    return `<div class="modal-backdrop profile-backdrop" data-key="backdrop:profile" data-exit data-dismiss><section class="modal profile-modal" role="dialog" aria-modal="true" aria-label="Tu punto de partida"><span class="sheet-grabber" aria-hidden="true"></span><header class="modal-head" data-key="profile-head:summary"><button class="icon-button profile-close" data-action="close-modal" aria-label="Cerrar perfil">${icon("close")}</button><p class="section-label">SETTA COACH</p><h2>Tu punto de partida</h2><p class="muted">Así adapta SETTA las recomendaciones a tus sesiones.</p></header><div class="modal-body sheet-swap" data-key="profile-summary"><div class="profile-summary"><div><small>DATOS</small><strong>${profile.age} años · ${formatWeight(profile.weightKg, weightUnit(), 1)} · ${profile.heightCm} cm</strong></div><div><small>EXPERIENCIA</small><strong>${profile.hasTrainedBefore ? `${formatNumber(profile.trainingMonths / 12)} años entrenando` : "Estoy empezando"} · RIR ${profile.rirFamiliarity === "new" ? "nuevo" : profile.rirFamiliarity === "basic" ? "básico" : "habitual"}</strong></div><div><small>PLAN</small><strong>${goal} · ${profile.daysPerWeek} días por semana · pesos en ${weightUnit() === "lb" ? "libras" : "kilos"}</strong></div><div><small>RECUPERACIÓN</small><strong>${formatNumber(profile.sleepHours)} h de sueño · ${profile.hasLimitations ? "Con indicaciones" : "Sin limitaciones"}</strong></div></div>${renderProfileCoach()}${renderProfileGyms()}</div><footer class="modal-foot profile-foot" data-key="profile-foot:summary"><button class="btn ghost" data-action="show-tutorial">Ver tutorial</button><button class="btn secondary" data-action="logout">Cerrar sesión</button><button class="btn" data-action="edit-profile">Editar perfil</button></footer></section></div>`;
   }
   const step = state.profileStep;
   const titles = ["Datos físicos", "Experiencia y RIR", "Tu plan", "Recuperación"];
@@ -3496,7 +3579,9 @@ function installEvents() {
   app.addEventListener("input", (event) => {
     const element = event.target;
     const data = element.dataset;
-    if (data.gymField) {
+    if (data.coachDraft !== undefined) {
+      state.coach.draft = element.value;
+    } else if (data.gymField) {
       state.gymForm[data.gymField] = element.value;
     } else if (data.brandField) {
       state.brandDraft[data.brandField] = data.brandField === "color" ? element.value.toLowerCase() : element.value;
@@ -3570,6 +3655,7 @@ function installEvents() {
     if (event.target.id === "auth-form") handleAuth(event);
     if (event.target.id === "profile-form") saveProfile(event);
     if (event.target.id === "gym-join-form") { event.preventDefault(); joinGym(); }
+    if (event.target.id === "coach-form") { event.preventDefault(); sendCoach(); }
     if (event.target.id === "gym-create-form") { event.preventDefault(); createGym(); }
   });
   // Exercise suggestions close when the focus moves to any other field.
@@ -3617,6 +3703,9 @@ function handleAction(element) {
       render();
     }
   }
+  if (action === "coach-open") { state.coach.error = null; state.modal = "coach"; render(); scrollCoach(); }
+  if (action === "coach-consent") { try { localStorage.setItem(COACH_CONSENT_KEY, "1"); } catch {} render(); document.querySelector("[data-coach-draft]")?.focus(); }
+  if (action === "coach-suggest") sendCoach(element.dataset.text);
   if (action === "gym-join-open") { state.gymForm.code = ""; state.gymInvite.error = null; state.modal = "gym-join"; render(); }
   if (action === "gym-join-dismiss") dismissGymJoin();
   if (action === "gym-create-open") { state.gymForm.name = ""; state.modal = "gym-create"; render(); }

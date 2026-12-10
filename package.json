@@ -4,14 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --var RESEND_API_KEY:local-dev --var MAIL_FROM:no-reply@example.test --var MAIL_API_URL:http://127.0.0.1:8789/emails --var SETTA_ADMIN_EMAILS:local-admin-setta@example.test",
+    "dev": "wrangler dev --var RESEND_API_KEY:local-dev --var MAIL_FROM:no-reply@example.test --var MAIL_API_URL:http://127.0.0.1:8789/emails --var SETTA_ADMIN_EMAILS:local-admin-setta@example.test --var ANTHROPIC_API_KEY:local-dev --var ANTHROPIC_BASE_URL:http://127.0.0.1:8790",
     "deploy": "wrangler deploy",
     "db:migrate:local": "wrangler d1 migrations apply SETTA_DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply SETTA_DB --remote",
+    "db:seed:local": "node scripts/seed-demo.mjs > .wrangler/seed.sql && wrangler d1 execute SETTA_DB --local --file .wrangler/seed.sql",
     "check": "node --check src/worker.js"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0"
   }
 }
-

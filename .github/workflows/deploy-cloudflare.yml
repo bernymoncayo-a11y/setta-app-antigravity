@@ -44,6 +44,18 @@ jobs:
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply SETTA_DB --remote
 
+      # The demo base starts with SETTA's simulated first year (scripts/seed-demo.mjs),
+      # loaded once: only while it has no contracts yet.
+      - name: Load the simulated year on an empty base
+        run: |
+          n=$(npx wrangler d1 execute SETTA_DB --remote --json --command "SELECT COUNT(*) AS n FROM setta_contracts" | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s)[0].results[0].n))')
+          if [ "$n" = "0" ]; then
+            node scripts/seed-demo.mjs > seed.sql
+            npx wrangler d1 execute SETTA_DB --remote --file seed.sql
+          else
+            echo "base already has $n contracts; seed skipped"
+          fi
+
       - name: Deploy SETTA
         run: npx wrangler deploy
 

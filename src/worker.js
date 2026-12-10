@@ -1,5 +1,6 @@
 import { scrypt as nodeScrypt } from "node:crypto";
 import { promisify } from "node:util";
+import Anthropic from "@anthropic-ai/sdk";
 import exerciseCatalog from "../public/exercises.json";
 
 const SESSION_COOKIE = "setta_session";
@@ -70,7 +71,7 @@ async function handleApi(request, env, url, ctx) {
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
     const passwordRecovery = mailConfigured(env);
     if (user instanceof Response) return json({ ...(await user.json()), passwordRecovery }, user.status);
-    return json({ user: { ...publicUser(user), isAdmin: isSettaAdmin(env, user) }, passwordRecovery });
+    return json({ user: { ...publicUser(user), isAdmin: isSettaAdmin(env, user) }, passwordRecovery, coach: coachConfigured(env) });
   }
   if (user instanceof Response) return user;
 
@@ -78,6 +79,10 @@ async function handleApi(request, env, url, ctx) {
     if (!isSettaAdmin(env, user)) return json({ error: "Solo el equipo de SETTA puede ver esto." }, 403);
     const response = await handleAdmin(request, env, url, user);
     if (response) return response;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/coach/chat") {
+    return coachChat(request, env, user);
   }
 
   if (request.method === "POST" && url.pathname === "/api/migrations/sites/claim") {
@@ -1643,6 +1648,170 @@ async function gymFinance(env, userId, gymId) {
   });
 }
 
+// SETTA Coach: an AI chat in each member's profile for questions about
+// exercise technique, progression, RIR and recommendations. It needs the
+// ANTHROPIC_API_KEY secret; without it /api/auth/me answers coach: false and the
+// app hides it. The app keeps the conversation and sends it with each question;
+// the base only counts messages and tokens per day (coach_usage).
+const COACH_MODEL = "claude-opus-5-5";
+const COACH_DAILY_MESSAGES = 30;
+const COACH_MAX_TURNS = 12;
+const COACH_MAX_CHARS = 1500;
+const COACH_RECENT_WORKOUTS = 8;
+const COACH_SYSTEM = `Eres SETTA Coach, el entrenador virtual de la app SETTA, que usan los socios de gimnasios independientes para registrar sus entrenamientos de fuerza (series, repeticiones, peso y RIR).
+
+Ayudas con:
+- Técnica y ejecución de ejercicios: postura, rango de movimiento, respiración, errores comunes y señales para corregirlos.
+- Progresión: cuándo subir peso o repeticiones, cómo usar el RIR (repeticiones en reserva), deloads y estancamientos.
+- Recomendaciones de rutina, alternativas a un ejercicio según el equipo disponible, calentamiento y descanso entre series.
+- Hábitos que afectan al entrenamiento: sueño, constancia, hidratación y nutrición general.
+
+Cómo respondes:
+- En español, con tuteo, claro y directo, como un buen entrenador de sala. Respuestas cortas: de 3 a 8 líneas o una lista breve. Amplía solo si te lo piden.
+- Usa los datos del socio (perfil y últimas sesiones) cuando ayuden, y dilo: "en tu última sesión de sentadilla hiciste…". No inventes datos que no están.
+- Si falta un dato para responder bien, pregunta una sola cosa.
+- Pesos en la unidad del socio (kg o lb).
+
+Límites:
+- No diagnosticas lesiones ni enfermedades, ni das planes médicos, dietas clínicas o dosis de suplementos o fármacos. Ante dolor agudo, dolor que no cede, mareo, dolor en el pecho o una lesión, recomienda parar y consultar a un médico o fisioterapeuta; puedes sugerir qué evitar mientras tanto.
+- Para molestias leves, propón bajar carga o rango y avisar a su entrenador del gimnasio.
+- Si te preguntan algo que no tiene que ver con entrenamiento, salud general o la app, dilo en una frase y vuelve al tema.
+- No sustituyes al entrenador del gimnasio: si el socio tiene una rutina asignada, respétala y sugiere hablar con su entrenador antes de cambiarla.`;
+
+function coachConfigured(env) {
+  return Boolean(env.ANTHROPIC_API_KEY);
+}
+
+function coachMessages(body) {
+  const list = Array.isArray(body.messages) ? body.messages.slice(-COACH_MAX_TURNS) : [];
+  const messages = [];
+  for (const item of list) {
+    const role = item?.role === "assistant" ? "assistant" : item?.role === "user" ? "user" : null;
+    const content = typeof item?.content === "string" ? item.content.trim() : "";
+    if (!role || !content) return { error: "Mensaje no válido." };
+    if (content.length > COACH_MAX_CHARS) return { error: `Cada mensaje puede tener hasta ${COACH_MAX_CHARS} caracteres.` };
+    messages.push({ role, content });
+  }
+  while (messages.length && messages[0].role !== "user") messages.shift();
+  if (!messages.length || messages.at(-1).role !== "user") return { error: "Escribe tu pregunta." };
+  return { messages };
+}
+
+// What the coach knows of the member: the profile and a summary of the last
+// sessions (best set per exercise). Only the member's own data.
+async function coachContext(env, userId) {
+  const profile = await env.SETTA_DB.prepare("SELECT * FROM training_profiles WHERE user_id = ?").bind(userId).first();
+  const unit = profile?.weight_unit === "lb" ? "lb" : "kg";
+  const shown = (kg) => (unit === "lb" ? Math.round(kg * 2.20462 * 10) / 10 : Math.round(kg * 10) / 10);
+  const lines = [];
+  if (profile) {
+    lines.push("Perfil del socio:");
+    if (profile.age) lines.push(`- Edad: ${profile.age} años`);
+    if (profile.weight_kg) lines.push(`- Peso corporal: ${shown(profile.weight_kg)} ${unit}`);
+    if (profile.height_cm) lines.push(`- Estatura: ${profile.height_cm} cm`);
+    lines.push(`- Experiencia: ${profile.has_trained_before ? `${profile.training_months ?? "?"} meses entrenando` : "empieza a entrenar"}`);
+    if (profile.rir_familiarity) lines.push(`- Conoce el RIR: ${profile.rir_familiarity}`);
+    if (profile.primary_goal) lines.push(`- Objetivo: ${profile.primary_goal}`);
+    if (profile.days_per_week) lines.push(`- Días por semana: ${profile.days_per_week}, ${profile.session_minutes ?? "?"} min por sesión`);
+    if (profile.equipment) lines.push(`- Equipo: ${profile.equipment}`);
+    if (profile.sleep_hours) lines.push(`- Sueño: ${profile.sleep_hours} h`);
+    if (profile.has_limitations && profile.limitations_note) lines.push(`- Limitaciones que declaró: ${profile.limitations_note}`);
+    lines.push(`- Unidad de peso: ${unit}`);
+  } else {
+    lines.push("El socio aún no completó su perfil.");
+  }
+  const workouts = await env.SETTA_DB.prepare(
+    `SELECT id, name, workout_date, duration_minutes, issue_type, issue_area FROM workouts
+     WHERE user_id = ? ORDER BY workout_date DESC, id DESC LIMIT ?`,
+  ).bind(userId, COACH_RECENT_WORKOUTS).all();
+  const rows = workouts.results || [];
+  if (rows.length) {
+    const sets = await env.SETTA_DB.prepare(
+      `SELECT ws.workout_id, ws.exercise, ws.weight, ws.reps, ws.rir FROM workout_sets ws
+       WHERE ws.workout_id IN (SELECT id FROM workouts WHERE user_id = ? ORDER BY workout_date DESC, id DESC LIMIT ?)
+       ORDER BY ws.workout_id, ws.set_order`,
+    ).bind(userId, COACH_RECENT_WORKOUTS).all();
+    lines.push("", `Últimas ${rows.length} sesiones (de la más reciente a la más antigua; mejor serie por ejercicio):`);
+    for (const workout of rows) {
+      const best = new Map();
+      let count = 0;
+      for (const set of sets.results || []) {
+        if (set.workout_id !== workout.id) continue;
+        count += 1;
+        const current = best.get(set.exercise);
+        if (!current || set.weight > current.weight || (set.weight === current.weight && set.reps > current.reps)) best.set(set.exercise, set);
+      }
+      const exercises = [...best.values()].map((set) => `${set.exercise} ${shown(set.weight)} ${unit} × ${set.reps} (RIR ${set.rir})`).join("; ");
+      const issue = workout.issue_type && workout.issue_type !== "none"
+        ? ` · reportó ${workout.issue_type === "discomfort" ? "molestia" : "agujetas"}${workout.issue_area ? ` en ${workout.issue_area}` : ""}`
+        : "";
+      lines.push(`- ${workout.workout_date} · ${workout.name} · ${workout.duration_minutes} min · ${count} series: ${exercises || "sin series"}${issue}`);
+    }
+  } else {
+    lines.push("", "Todavía no registró sesiones.");
+  }
+  return lines.join("\n");
+}
+
+async function coachChat(request, env, user) {
+  if (!coachConfigured(env)) return json({ error: "El Coach con IA no está activado en esta instalación." }, 503);
+  const parsed = coachMessages(await readJson(request));
+  if (parsed.error) return json({ error: parsed.error }, 400);
+
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = await env.SETTA_DB.prepare("SELECT messages FROM coach_usage WHERE user_id = ? AND day = ?").bind(user.id, day).first();
+  if ((usage?.messages ?? 0) >= COACH_DAILY_MESSAGES) {
+    return json({ error: `Llegaste a las ${COACH_DAILY_MESSAGES} preguntas de hoy. Mañana puedes seguir.` }, 429);
+  }
+
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL || undefined, maxRetries: 1, timeout: 60_000 });
+  const context = await coachContext(env, user.id);
+  let response;
+  try {
+    response = await client.beta.messages.create({
+      model: COACH_MODEL,
+      max_tokens: 4000,
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      // The fixed instructions first, so they are cached; the member's data after.
+      system: [
+        { type: "text", text: COACH_SYSTEM, cache_control: { type: "ephemeral" } },
+        { type: "text", text: `Fecha de hoy: ${day}.\n\n${context}` },
+      ],
+      messages: parsed.messages,
+    });
+  } catch (error) {
+    if (error instanceof Anthropic.RateLimitError) return json({ error: "El Coach está muy ocupado. Prueba en un minuto." }, 503);
+    if (error instanceof Anthropic.APIError) {
+      console.error("coach api error", error.status);
+      return json({ error: "El Coach no pudo responder ahora. Prueba de nuevo." }, 502);
+    }
+    console.error("coach error", error?.name);
+    return json({ error: "El Coach no pudo responder ahora. Prueba de nuevo." }, 502);
+  }
+
+  await env.SETTA_DB.prepare(
+    `INSERT INTO coach_usage (user_id, day, messages, input_tokens, output_tokens) VALUES (?1, ?2, 1, ?3, ?4)
+     ON CONFLICT(user_id, day) DO UPDATE SET messages = messages + 1,
+       input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens`,
+  ).bind(
+    user.id, day,
+    (response.usage?.input_tokens ?? 0) + (response.usage?.cache_read_input_tokens ?? 0) + (response.usage?.cache_creation_input_tokens ?? 0),
+    response.usage?.output_tokens ?? 0,
+  ).run();
+
+  if (response.stop_reason === "refusal") {
+    return json({ reply: "No puedo ayudarte con eso. Pregúntame sobre técnica, progresión o tu rutina.", remaining: COACH_DAILY_MESSAGES - (usage?.messages ?? 0) - 1 });
+  }
+  const reply = response.content.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
+  const cut = response.stop_reason === "max_tokens" ? "\n\n(La respuesta se cortó; pídeme que siga.)" : "";
+  return json({
+    reply: (reply || "No tengo una respuesta para eso. ¿Puedes contarme un poco más?") + cut,
+    remaining: COACH_DAILY_MESSAGES - (usage?.messages ?? 0) - 1,
+  });
+}
+
 // SETTA administration: SETTA's own business, for the people in the
 // SETTA_ADMIN_EMAILS secret (comma separated). They see every gym that uses
 // SETTA, what each one pays SETTA, SETTA's costs and SETTA's scorecard; of a
@@ -1661,15 +1830,23 @@ const SETTA_COST_CATEGORIES = ["nomina", "ventas", "infraestructura", "herramien
 // CAC: what winning a gym costs, from the last three complete months.
 const CAC_MONTHS = 3;
 // Fixed targets of SETTA's scorecard, each with where it comes from.
+// Each one also says what to decide when it is below target (decision).
 const SETTA_TARGETS = {
-  coverage: { target: 1, better: "higher", basis: "Punto de equilibrio: el ingreso recurrente del mes cubre los costos del mes." },
-  cacPayback: { target: 12, better: "lower", basis: "En SaaS, menos de 12 meses es el cuartil superior; la mediana de las empresas que venden a pymes ronda 18 meses (KeyBanc e ICONIQ, citados por terceros)." },
-  churn: { target: 0.03, better: "lower", basis: "Las empresas SaaS que venden a pymes pierden entre 3 % y 7 % de clientes al mes (Vena, Vitally); la meta es el extremo bajo." },
-  conversion: { target: 0.5, better: "higher", basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar (la hoja de ruta pide el sí del dueño al terminar el piloto)." },
-  activation: { target: 0.4, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: 40 % de los socios nuevos registra una sesión en sus primeros 7 días." },
-  adoption: { target: 0.2, better: "higher", basis: "Estándar de SETTA: 1 de cada 5 usuarios declarados por el gimnasio usa la app cada mes." },
-  habit: { target: 0.5, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: la mitad de los socios activos registra 2 o más sesiones por semana." },
-  coaches: { target: 0.5, better: "higher", basis: "Hoja de ruta de SETTA: en la mayoría de los gimnasios los entrenadores asignan rutinas." },
+  yearRevenue: { target: 1, better: "higher", basis: "El año se paga solo: lo cobrado en los últimos 12 meses (licencias + fees) cubre los costos de esos 12 meses.",
+    decision: "Cobrar lo pendiente, cerrar los pilotos con fecha de decisión y no sumar costos fijos hasta cubrir el año." },
+  mrrGrowth: { target: 0.1, better: "higher", basis: "Referencia de SaaS en etapa temprana: 10 % o más al mes (unas 3 veces al año).",
+    decision: "Mover el gasto de marketing al canal que trajo los últimos clientes y pedir referidos a los gimnasios que ya pagan." },
+  grossMargin: { target: 0.75, better: "higher", basis: "En SaaS el margen bruto sano está entre 75 % y 80 %: servir a un cliente cuesta poco frente a lo que paga.",
+    decision: "Revisar infraestructura y herramientas por gimnasio (Cloudflare, Claude, GitHub, Figma) y limitar el uso del Coach con IA." },
+  coverage: { target: 1, better: "higher", basis: "Punto de equilibrio: el ingreso recurrente del mes cubre los costos del mes.",
+    decision: "Si no cubre, cada gimnasio nuevo vale más que recortar: calcular cuántos faltan (costos − MRR) ÷ 300 y fijarlo como meta comercial del mes." },
+  cacPayback: { target: 12, better: "lower", basis: "En SaaS, menos de 12 meses es el cuartil superior; la mediana de las empresas que venden a pymes ronda 18 meses (KeyBanc e ICONIQ, citados por terceros).", decision: "Cortar las campañas que no trajeron pilotos y vender por referidos y demos en persona, que cuestan menos." },
+  churn: { target: 0.03, better: "lower", basis: "Las empresas SaaS que venden a pymes pierden entre 3 % y 7 % de clientes al mes (Vena, Vitally); la meta es el extremo bajo.", decision: "Llamar al dueño del gimnasio que cancela o baja de uso, y revisar su adopción y entrenadores antes de la renovación." },
+  conversion: { target: 0.5, better: "higher", basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar (la hoja de ruta pide el sí del dueño al terminar el piloto).", decision: "Dar al piloto una meta de uso medible y una reunión de cierre con el dueño; no abrir pilotos sin esa fecha." },
+  activation: { target: 0.4, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: 40 % de los socios nuevos registra una sesión en sus primeros 7 días.", decision: "Que el entrenador registre con el socio nuevo su primera sesión en el gimnasio y le asigne una rutina el primer día." },
+  adoption: { target: 0.2, better: "higher", basis: "Estándar de SETTA: 1 de cada 5 usuarios declarados por el gimnasio usa la app cada mes.", decision: "Hacer con el gimnasio una campaña de alta (código QR en recepción, invitación por WhatsApp) en los gimnasios bajo meta." },
+  habit: { target: 0.5, better: "higher", basis: "Umbral de la hoja de ruta de SETTA: la mitad de los socios activos registra 2 o más sesiones por semana.", decision: "Activar recordatorios y retos semanales; el Coach con IA debe sugerir la próxima sesión." },
+  coaches: { target: 0.5, better: "higher", basis: "Hoja de ruta de SETTA: en la mayoría de los gimnasios los entrenadores asignan rutinas.", decision: "Capacitar a los entrenadores de los gimnasios sin rutinas asignadas (30 minutos) y mostrarles el panel del gimnasio." },
 };
 
 function isSettaAdmin(env, user) {
@@ -1960,9 +2137,22 @@ async function adminOverview(env) {
   const kpi = (id, perspective, name, value, unit, note, extra = {}) => {
     const rule = SETTA_TARGETS[id];
     const met = value === null ? null : rule.better === "higher" ? value >= rule.target : value <= rule.target;
-    return { id, perspective, name, value, unit, target: rule.target, better: rule.better, met, basis: rule.basis, note, ...extra };
+    return { id, perspective, name, value, unit, target: rule.target, better: rule.better, met, basis: rule.basis, decision: rule.decision, note, ...extra };
   };
+  const year = await settaYear(env, reference);
+  // MRR growth: compound monthly rate over the last 6 complete months (from the first month with MRR).
+  const growthRows = series.filter((row) => row.complete).slice(-7);
+  const firstPaid = growthRows.findIndex((row) => row.mrr > 0);
+  const span = firstPaid === -1 ? 0 : growthRows.length - 1 - firstPaid;
+  const mrrGrowth = span >= 2 ? (growthRows.at(-1).mrr / growthRows[firstPaid].mrr) ** (1 / span) - 1 : null;
   const kpis = [
+    kpi("yearRevenue", "Financiera", "Ingresos del año frente a sus costos", year.costs ? year.revenue / year.costs : null, "ratio",
+      `Cobrado de ${monthLabelEs(year.from)} a ${monthLabelEs(year.to)}: US$ ${year.revenue.toLocaleString("en-US")} (licencias US$ ${year.licenses.toLocaleString("en-US")} + fees US$ ${year.fees.toLocaleString("en-US")}) ÷ costos US$ ${year.costs.toLocaleString("en-US")}.`,
+      { year }),
+    kpi("mrrGrowth", "Financiera", "Crecimiento mensual del MRR", mrrGrowth, "pct",
+      `Tasa compuesta de los últimos ${span || 6} meses completos: de US$ ${firstPaid === -1 ? 0 : growthRows[firstPaid].mrr} a US$ ${growthRows.at(-1)?.mrr ?? 0} al mes.`),
+    kpi("grossMargin", "Financiera", "Margen bruto del año", year.revenue ? (year.revenue - year.serving) / year.revenue : null, "pct",
+      `(Cobrado − costo de servir) ÷ cobrado, en 12 meses. Costo de servir = infraestructura + herramientas: US$ ${year.serving.toLocaleString("en-US")}.`),
     kpi("coverage", "Financiera", "Cobertura de costos", ref.coverage, "ratio", "Ingreso recurrente del mes (MRR) ÷ costos del mes. 100 % es el punto de equilibrio."),
     kpi("cacPayback", "Financiera", "Recuperación del costo de conseguir un gimnasio (CAC payback)", payback, "months",
       `CAC = costos de ventas y marketing de los últimos ${CAC_MONTHS} meses ÷ gimnasios que empezaron a pagar en esos meses; payback = CAC ÷ fee mensual promedio de esos gimnasios.`,
@@ -1981,8 +2171,38 @@ async function adminOverview(env) {
       payingGyms: list.filter((c) => payingIn(c, current)).length,
       pilotGyms: list.filter((c) => pilotIn(c, current)).length,
       mrr: list.filter((c) => payingIn(c, current)).reduce((sum, c) => sum + c.monthly_fee_cents, 0) / 100,
+      year,
     },
   });
+}
+
+const MONTHS_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+function monthLabelEs(ym) {
+  return `${MONTHS_ES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
+}
+
+// The last 12 complete months up to the reference month: what SETTA collected
+// (licenses and fees), what it spent and what serving the gyms cost.
+async function settaYear(env, reference) {
+  const from = monthShift(reference, -11);
+  const db = env.SETTA_DB;
+  const [charges, costs] = await Promise.all([
+    db.prepare(
+      `SELECT SUM(CASE WHEN concept = 'licencia' THEN amount_cents ELSE 0 END) AS licenses,
+         SUM(CASE WHEN concept <> 'licencia' THEN amount_cents ELSE 0 END) AS fees
+       FROM setta_charges WHERE status = 'pagado' AND period BETWEEN ? AND ?`,
+    ).bind(from, reference).first(),
+    db.prepare(
+      `SELECT SUM(amount_cents) AS total,
+         SUM(CASE WHEN category IN ('infraestructura', 'herramientas') THEN amount_cents ELSE 0 END) AS serving
+       FROM setta_costs WHERE month BETWEEN ? AND ?`,
+    ).bind(from, reference).first(),
+  ]);
+  const usd = (cents) => Math.round(cents ?? 0) / 100;
+  const licenses = usd(charges?.licenses);
+  const fees = usd(charges?.fees);
+  const total = usd(costs?.total);
+  return { from, to: reference, licenses, fees, revenue: licenses + fees, costs: total, serving: usd(costs?.serving), result: licenses + fees - total };
 }
 
 // ---- Forecast: the Bass diffusion model in three market sizes, compared with the three models of the year-1 Excel (analisis_y_excel.py).

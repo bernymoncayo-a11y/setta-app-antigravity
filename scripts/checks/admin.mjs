@@ -119,6 +119,12 @@ try {
   // CAC: 300 de ventas en los últimos 3 meses ÷ 1 gimnasio que empezó a pagar = 300; ÷ fee de 300 = 1 mes.
   expect("CAC payback = (ventas + marketing) ÷ clientes nuevos ÷ fee", kpi("cacPayback").value === 1 && kpi("cacPayback").cac === 300 && kpi("cacPayback").met === true, JSON.stringify(kpi("cacPayback")));
   expect("la tasa de cobranza ya no es un indicador del scorecard", !kpi("collection"));
+  const year = overview.totals.year;
+  expect("ingresos del año = licencias + fees cobrados en 12 meses", year.revenue === year.licenses + year.fees && year.fees === 300 && year.costs === 460, JSON.stringify(year));
+  expect("ingresos del año frente a costos", kpi("yearRevenue").perspective === "Financiera" && kpi("yearRevenue").value === year.revenue / 460, kpi("yearRevenue").value);
+  expect("margen bruto = (cobrado − infraestructura y herramientas) ÷ cobrado", kpi("grossMargin").value === (year.revenue - 60) / year.revenue, kpi("grossMargin").value);
+  expect("crecimiento del MRR necesita 3 meses con MRR", kpi("mrrGrowth").value === null, kpi("mrrGrowth").value);
+  expect("cada indicador dice qué decidir", overview.kpis.every((k) => typeof k.decision === "string" && k.decision.length > 20));
   expect("cobertura = MRR ÷ costos", kpi("coverage").value === 300 / 460 && kpi("coverage").met === false, kpi("coverage").value);
   expect("resultado = cobrado − costos", last.result === -160, last.result);
   expect("uso: socios activos del cliente", last.activeUsers === 1 && last.declaredUsers === 10000, `${last.activeUsers} · ${last.declaredUsers}`);
