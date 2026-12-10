@@ -448,6 +448,7 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .kpi-objective-head { display: flex; align-items: baseline; gap: var(--space-2); margin: 0; font-size: var(--text-body); }
 .objective-id { flex: none; padding: 2px 7px; border-radius: var(--radius-full); background: rgba(var(--accent-rgb), .16); color: var(--color-accent); font-size: var(--text-caption); font-weight: 800; }
 .objective-drives { color: var(--color-text-3); font-size: var(--text-caption); }
+.forecast-sub { margin: var(--space-5) 0 var(--space-1); font-size: var(--text-lead); }
 .strategy-statement { margin: var(--space-2) 0 var(--space-4); color: var(--color-text); font-size: var(--text-body); line-height: 1.5; }
 .strategy-map { display: grid; gap: var(--space-2); }
 .strategy-layer { display: grid; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }

@@ -2359,15 +2359,17 @@ function holtForecast(y, h) {
 
 // Sales funnel: paying gyms × (1 − churn) + pilots that convert. New pilots at the pace of the last 6 months;
 // the pilots running today decide spread over the next 3 months.
-function funnelForecast(series, list, h) {
+function funnelForecast(series, list, h, override = {}) {
   const last = series[series.length - 1];
   let paying = last.payingGyms;
+  let withoutChurn = paying;
+  let lostSoFar = 0;
   const windowStart = monthShift(last.month, -5);
-  const newPilots = list.filter((c) => c.pilot_start && c.pilot_start.slice(0, 7) >= windowStart && c.pilot_start.slice(0, 7) <= last.month).length / 6;
+  const newPilots = override.newPilots ?? list.filter((c) => c.pilot_start && c.pilot_start.slice(0, 7) >= windowStart && c.pilot_start.slice(0, 7) <= last.month).length / 6;
   const decided = list.filter((c) => c.start_date || c.status === "cancelado");
   const conversion = decided.filter((c) => c.start_date).length / Math.max(1, decided.length);
   const previousPaying = series.slice(0, -1).reduce((sum, row) => sum + row.payingGyms, 0);
-  const churn = series.reduce((sum, row) => sum + row.lostGyms, 0) / Math.max(1, previousPaying);
+  const churn = override.churn ?? series.reduce((sum, row) => sum + row.lostGyms, 0) / Math.max(1, previousPaying);
   const payers = list.filter((c) => c.start_date);
   const fee = (average(payers.map((c) => c.monthly_fee_cents)) ?? 0) / 100;
   const license = (average(payers.map((c) => c.license_cents)) ?? 0) / 100;
@@ -2375,16 +2377,21 @@ function funnelForecast(series, list, h) {
   const values = [];
   const licenses = [];
   const clients = [];
+  const flows = [];
   for (let i = 0; i < h; i += 1) {
     const deciding = queue.length ? queue.shift() : 0;
     queue.push(newPilots);
     const converts = deciding * conversion;
-    paying = paying * (1 - churn) + converts;
+    const lost = paying * churn;
+    paying = paying - lost + converts;
+    withoutChurn += converts;
+    lostSoFar += lost;
     clients.push(paying);
     values.push(paying * fee);
     licenses.push(converts * license);
+    flows.push({ lost, lostSoFar, withoutChurn });
   }
-  return { values, licenses, clients, params: { conversion, churn, fee, license, newPilots } };
+  return { values, licenses, clients, flows, params: { conversion, churn, fee, license, newPilots } };
 }
 
 // The contracts as they were known on a given day: later payments and cancellations had not happened.
@@ -2595,6 +2602,27 @@ async function adminForecast(env) {
     const rows = future.map((month, i) => ({ month, mrr: Math.max(0, fit.values[i]), licenses: licenses[i], clients: Math.max(0, clients[i]) }));
     return { id: fit.id, name: fit.name, params: fit.params, ...summarize(rows), mape: mapeOf(backtestPredicted[fit.id]) };
   });
+  // Three scenarios of the funnel, from the year's own range: the slowest, recent and fastest quarter
+  // for new pilots, and the observed churn doubled, as is, and halved.
+  const quarters = [0, 1, 2, 3].map((k) => {
+    const to = monthShift(reference, -3 * k);
+    const from = monthShift(to, -2);
+    return list.filter((c) => c.pilot_start && c.pilot_start.slice(0, 7) >= from && c.pilot_start.slice(0, 7) <= to).length / 3;
+  });
+  const observedChurn = funnel.params.churn;
+  const funnelScenarios = [
+    { scenario: "conservador", label: "Conservador", newPilots: Math.min(...quarters), churn: observedChurn * 2,
+      basis: `Pilotos al ritmo del trimestre más lento del año (${Math.min(...quarters).toFixed(1).replace(".", ",")} al mes) y el doble del churn observado.` },
+    { scenario: "base", label: "Base", newPilots: funnel.params.newPilots, churn: observedChurn,
+      basis: "Pilotos al ritmo de los últimos 6 meses y el churn observado en el año: el modelo recomendado." },
+    { scenario: "optimista", label: "Optimista", newPilots: Math.max(...quarters), churn: observedChurn / 2,
+      basis: `Pilotos al ritmo del trimestre más rápido del año (${Math.max(...quarters).toFixed(1).replace(".", ",")} al mes) y la mitad del churn observado.` },
+  ].map((sc) => {
+    const run = funnelForecast(series, list, FORECAST_MONTHS, { newPilots: sc.newPilots, churn: sc.churn });
+    const rows = future.map((month, i) => ({ month, mrr: run.values[i], licenses: run.licenses[i], clients: run.clients[i],
+      lost: run.flows[i].lost, lostSoFar: run.flows[i].lostSoFar, withoutChurn: run.flows[i].withoutChurn }));
+    return { ...sc, ...summarize(rows), months: rows, lostGyms: run.flows.at(-1)?.lostSoFar ?? 0, mrrLostToChurn: (run.flows.at(-1)?.lostSoFar ?? 0) * fee };
+  });
   const ranked = [...models, ...comparison].filter((m) => m.mape !== null && m.mape !== undefined).sort((a, b) => a.mape - b.mape);
 
   return json({
@@ -2610,6 +2638,7 @@ async function adminForecast(env) {
     },
     models,
     comparison,
+    funnelScenarios,
     bestModel: ranked[0]?.id ?? null,
     backtest: { cut, months: canBacktest ? series.slice(cutIndex + 1).map((row) => row.month) : [], actual, predicted: backtestPredicted },
     goal: {

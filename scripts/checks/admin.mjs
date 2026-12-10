@@ -165,6 +165,11 @@ try {
   expect("embudo: 1/3 de los pilotos convierte el primer mes", near(model("funnel").months[0].mrr, 400) && near(model("funnel").months[0].licenses, 1150 / 3), JSON.stringify(model("funnel").months[0]));
   expect("meta de ventas = 1,3 × lo facturado en 12 meses", fc.goal.lastYearSales === 1450 && near(fc.goal.target, 1885) && fc.goal.factor === 1.3, JSON.stringify(fc.goal));
   expect("equilibrio: MRR ≥ costos del último mes", fc.costsAhead === 460 && model("linear").breakeven === null, [fc.costsAhead, model("linear").breakeven].join(" · "));
+  const fsc = (id) => fc.funnelScenarios?.find((x) => x.scenario === id);
+  expect("embudo en tres escenarios: conservador ≤ base ≤ optimista", ["conservador", "base", "optimista"].every((id) => fsc(id)?.months.length === 12)
+    && fsc("conservador").endMrr <= fsc("base").endMrr + 1e-9 && fsc("base").endMrr <= fsc("optimista").endMrr + 1e-9, JSON.stringify(fc.funnelScenarios?.map((x) => x.endMrr)));
+  expect("escenario base = modelo de embudo", near(fsc("base").endMrr, model("funnel").endMrr), fsc("base").endMrr);
+  expect("churn del embudo: con churn + perdidos = sin churn", fsc("base").months.every((r) => near(r.clients + r.lostSoFar, r.withoutChurn)));
   expect("sin historia suficiente no hay prueba hacia atrás", fc.backtest.cut === null && [...fc.comparison, b10].every((m) => m.mape === null));
 
   // A cancellation drops the MRR; churn stays out of SETTA's scorecard.

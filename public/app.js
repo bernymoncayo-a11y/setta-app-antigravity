@@ -2223,6 +2223,35 @@ function renderAdminForecast() {
     const why = isFunnel
       ? `SETTA vende a pocos gimnasios, uno por uno, con un piloto antes de cobrar. Por eso el modelo que mejor predice es el embudo: proyecta desde abajo lo que el equipo comercial hace cada mes (${number1(fp.newPilots)} pilotos nuevos al mes, ${percent(fp.conversion)} pasan a pagar, ${percent(fp.churn)} de los que pagan cancela al mes, fee de ${money(fp.fee)} y licencia promedio de ${money(fp.license)}).`
       : `Es el modelo que menos se equivocó al predecir meses que ya pasaron.`;
+    const fs = isFunnel ? (data.funnelScenarios || []) : [];
+    const fsCls = { conservador: "s-2", base: "s-1", optimista: "s-3" };
+    const scenarioBlock = fs.length ? `
+      <h3 class="forecast-sub">Tres escenarios del MRR</h3>
+      <p class="muted">Mismo modelo, tres ritmos comerciales sacados del propio año: ${fs.map((sc) => `<b>${sc.label.toLowerCase()}</b>, ${escapeHtml(sc.basis.charAt(0).toLowerCase() + sc.basis.slice(1))}`).join(" ")}</p>
+      ${lineChart({
+        id: "funnel-scenarios", label: "MRR real y tres escenarios del embudo", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg",
+        series: [
+          { label: "MRR real", cls: "s-real", values: [...history.map((row) => row.mrr), ...data.future.map(() => null)] },
+          ...fs.map((sc) => ({ label: sc.label, cls: fsCls[sc.scenario], dashed: sc.scenario !== "base", values: [...Array(at).fill(null), ref.mrr, ...sc.months.map((row) => row.mrr)], tipSkip: [at] })),
+        ],
+        note: "MRR = gimnasios que pagan × fee de US$ 300. Pasa el cursor o toca un mes para ver los tres valores.",
+      })}
+      <div class="churn-figures">${fs.map((sc) => `<div><span class="scenario-tag"><i class="lc-swatch ${fsCls[sc.scenario]}"></i>${sc.label}</span><strong>${money(sc.endMrr)}</strong><small>MRR en ${monthLabel(lastFuture)} · ventas ${fmtShort(sc.sales)} · meta ${sc.meetsGoal ? "cumple" : "no cumple"}</small></div>`).join("")}</div>
+      <h3 class="forecast-sub">Churn: cuánto le quita al crecimiento</h3>
+      <p class="muted">El churn es la parte de los gimnasios que paga y cancela cada mes: en el año 1 fue ${percent(fp.churn)} al mes. La línea punteada muestra cuántos gimnasios pagarían si nadie cancelara; la distancia hasta la línea del escenario base son los gimnasios que se pierden por churn.</p>
+      ${(() => {
+        const base = fs.find((sc) => sc.scenario === "base");
+        return lineChart({
+          id: "funnel-churn", label: "Gimnasios pagando con y sin churn, escenario base", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "md", format: number1,
+          series: [
+            { label: "Pagando (reales)", cls: "s-real", values: [...history.map((row) => row.payingGyms), ...data.future.map(() => null)] },
+            { label: "Pagando con churn (base)", cls: "s-1", values: [...Array(at).fill(null), ref.payingGyms, ...base.months.map((row) => row.clients)], tipSkip: [at] },
+            { label: "Si nadie cancelara", cls: "s-ref", dashed: true, values: [...Array(at).fill(null), ref.payingGyms, ...base.months.map((row) => row.withoutChurn)], tipSkip: [at] },
+          ],
+          note: `En 12 meses el churn se lleva ${number1(base.lostGyms)} gimnasios en el escenario base (${money(base.mrrLostToChurn)} de MRR al mes).`,
+        });
+      })()}
+      <div class="churn-figures">${fs.map((sc) => `<div><span class="scenario-tag"><i class="lc-swatch ${fsCls[sc.scenario]}"></i>${sc.label} · churn ${percent(sc.churn)}</span><strong>${number1(sc.lostGyms)} perdidos</strong><small>−${money(sc.mrrLostToChurn)} de MRR al mes en ${monthLabel(lastFuture)}</small></div>`).join("")}</div>` : "";
     return `<section class="card gym-stats-card" data-key="forecast-recommended"><p class="section-label">MODELO RECOMENDADO · PRÓXIMOS 12 MESES</p><h2>${escapeHtml(winner.label)}: el que mejor predice a SETTA</h2>
       <p class="muted">${why} En la prueba hacia atrás (datos hasta ${monthLabel(bt.cut)}, predicción de ${bt.months.map(monthLabel).join(", ")}) se equivocó en promedio ${percent(winner.mape)}, menos que los demás modelos.</p>
       <div class="gym-stats">
@@ -2231,6 +2260,7 @@ function renderAdminForecast() {
         <div class="${winner.meetsGoal ? "is-good" : "is-risk"}"><small>META +${goalPct} %</small><strong>${winner.meetsGoal ? "Cumple" : "No cumple"}</strong><span>meta ${fmtShort(goal.target)}</span></div>
         <div class="${winner.breakeven ? "is-good" : "is-risk"}"><small>EQUILIBRIO</small><strong>${winner.breakeven ? monthLabel(winner.breakeven) : "No en 12 meses"}</strong><span>MRR ≥ costos del mes</span></div>
       </div>
+      ${scenarioBlock}
       <p class="chart-note">${isFunnel ? "El embudo no sabe cuándo se acaba el mercado: Bass, abajo, pone ese techo. Úsalos juntos: el embudo para el plan y el presupuesto del año, Bass para saber hasta dónde puede crecer SETTA." : "Bass y los demás modelos quedan abajo para comparar."}</p></section>`;
   })() : "";
 
