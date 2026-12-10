@@ -838,3 +838,36 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 @media (prefers-reduced-motion: reduce) { .coach-msg, .coach-avatar.is-big, .coach-dots i, .coach-msg.is-streaming .coach-md > :last-child::after { animation: none; } }
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Proyección simple: el plan en gimnasios enteros */
+.plan-hero h2 { font-size: 22px; line-height: 1.25; }
+.plan-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin-top: var(--space-4); }
+.plan-choices > div { display: grid; gap: 4px; min-width: 0; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.plan-choices strong { font-size: 24px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.plan-choices b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.plan-choices small { color: var(--color-text-3); font-size: var(--text-caption); line-height: 1.35; }
+.plan-steps { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
+.plan-steps li { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.plan-steps li > b { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: rgba(var(--accent-rgb), .16); color: var(--color-accent); font-weight: 800; }
+.plan-steps strong { display: block; }
+.plan-steps span { display: block; margin-top: 2px; color: var(--color-text-2); font-size: var(--text-small); line-height: 1.4; }
+.plan-callout { margin-top: var(--space-3); padding: var(--space-3); border-radius: var(--radius-md); border: 1px solid rgba(var(--accent-rgb), .35); background: rgba(var(--accent-rgb), .08); line-height: 1.45; }
+.plan-table .money-row { grid-template-columns: .9fr .7fr .7fr .7fr 1.3fr 1fr; }
+.plan-table .money-row span small { display: block; color: var(--color-text-3); font-size: var(--text-caption); }
+.plan-table .is-up { color: var(--color-success); font-weight: 700; }
+.plan-table .is-down { color: var(--color-danger); font-weight: 700; }
+@media (max-width: 640px) {
+  .plan-choices { grid-template-columns: 1fr; }
+  .plan-table .money-row { grid-template-columns: .9fr .6fr .6fr .6fr 1.3fr 1fr; font-size: var(--text-caption); }
+}
+
+/* Asistente de decisiones del scorecard */
+.decision-head { display: flex; gap: var(--space-3); align-items: flex-start; }
+.decision-head h2 { margin: 0; }
+.decision-head .muted { margin-top: 4px; }
+.decision-chips { margin-top: var(--space-3); }
+.chip.active { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-text); font-weight: 700; }
+.decision-answer { margin-top: var(--space-3); padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.decision-q { margin: 0 0 var(--space-2); color: var(--color-accent); font-size: var(--text-caption); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.decision-answer .coach-md li + li { margin-top: var(--space-2); }
+.decision-answer .coach-md small { color: var(--color-text-3); }

@@ -1,7 +1,8 @@
 // Simulated first year of SETTA as a company (selling the app to gyms), for the
 // demo deployment and the class presentation. Small on purpose: one founder,
-// 10 gyms contacted into pilots over 12 months, 8 that start paying, 1 that
-// cancels and 1 pilot still running. It prints SQL; nothing here is real data.
+// 14 gyms contacted into pilots over 12 months, 12 that start paying (at least
+// one new paying gym every month), 1 that cancels, 1 pilot that did not convert
+// and 1 pilot still running. It prints SQL; nothing here is real data.
 //
 //   node scripts/seed-demo.mjs > seed.sql                 # year ending last month
 //   node scripts/seed-demo.mjs 2026-12-10 > seed.sql      # fixed "today"
@@ -34,15 +35,19 @@ const M = (n) => monthShift(current, n - 13);
 // pilot: month the free pilot starts (1..13); pays: month it starts paying; ends: last day paying (cancelled).
 const GYMS = [
   { name: "Fuerza Norte", city: "Quito", users: 4500, color: "#ff9d2e", pilot: [1, 3], pays: [2, 3] },
-  { name: "Iron Box Cumbayá", city: "Quito", users: 3000, color: "#3fb6a8", pilot: [2, 15], pays: [3, 15] },
+  { name: "Iron Box Cumbayá", city: "Quito", users: 3000, color: "#3fb6a8", pilot: [2, 8], pays: [3, 8] },
   { name: "Titán Gym Sur", city: "Quito", users: 7000, color: "#e2504c", pilot: [3, 10], pays: [4, 10] },
-  { name: "Cuerpo Activo", city: "Sangolquí", users: 1800, color: "#8a7dff", pilot: [4, 20], cancelled: [5, 20] },
-  { name: "Pulso Fitness", city: "Guayaquil", users: 2500, color: "#f2c14e", pilot: [5, 5], pays: [6, 5] },
-  { name: "Atlas Training", city: "Cuenca", users: 5200, color: "#4c9be8", pilot: [6, 12], pays: [7, 12], ends: [11, 31] },
-  { name: "Kinetic Club", city: "Guayaquil", users: 9800, color: "#5cc46f", pilot: [8, 1], pays: [9, 1] },
-  { name: "Zona Fit Valle", city: "Quito", users: 3800, color: "#ff6fa3", pilot: [9, 18], pays: [10, 18] },
-  { name: "Movimiento Gym", city: "Ambato", users: 4200, color: "#2fc4e0", pilot: [11, 1], pays: [12, 1] },
-  { name: "Ritmo Cross", city: "Quito", users: 2200, color: "#d98b3a", pilot: [12, 10] },
+  { name: "Cuerpo Activo", city: "Sangolquí", users: 1800, color: "#8a7dff", pilot: [3, 20], cancelled: [4, 20] },
+  { name: "Pulso Fitness", city: "Guayaquil", users: 2500, color: "#f2c14e", pilot: [4, 5], pays: [5, 5] },
+  { name: "Atlas Training", city: "Cuenca", users: 5200, color: "#4c9be8", pilot: [5, 12], pays: [6, 12], ends: [10, 31] },
+  { name: "Kinetic Club", city: "Guayaquil", users: 9800, color: "#5cc46f", pilot: [6, 1], pays: [7, 1] },
+  { name: "Zona Fit Valle", city: "Quito", users: 3800, color: "#ff6fa3", pilot: [7, 18], pays: [8, 18] },
+  { name: "Movimiento Gym", city: "Ambato", users: 4200, color: "#2fc4e0", pilot: [8, 4], pays: [9, 4] },
+  { name: "Ritmo Cross", city: "Quito", users: 2200, color: "#d98b3a", pilot: [9, 10], pays: [10, 10] },
+  { name: "Box Andino", city: "Quito", users: 3400, color: "#7bc96f", pilot: [10, 2], pays: [11, 2] },
+  { name: "Vértice Fitness", city: "Cuenca", users: 6500, color: "#b07cf2", pilot: [10, 15], pays: [11, 15] },
+  { name: "Núcleo Gym", city: "Loja", users: 2800, color: "#f28c6b", pilot: [11, 6], pays: [12, 6] },
+  { name: "Pura Energía", city: "Manta", users: 3900, color: "#5ab4f0", pilot: [12, 9] },
 ];
 const LICENSE = (users) => (users <= 6000 ? 800 : users <= 9000 ? 1150 : 1500);
 const FEE = 300;
@@ -93,7 +98,7 @@ GYMS.forEach((gym, index) => {
       const due = day(ym, 5);
       if (due > today) break;
       // The newest gym pays late: last month's fee is still pending.
-      const pending = ym === M(12) && index === 8;
+      const pending = ym === M(12) && index === GYMS.length - 2;
       charges.push([gymId, "fee", ym, FEE * 100, pending ? "pendiente" : "pagado", pending ? null : addDays(due, Math.floor(rand() * 8))]);
     }
   }
@@ -169,8 +174,8 @@ insert("setta_contracts", "gym_id, status, declared_users, license_cents, monthl
 insert("setta_charges", "gym_id, concept, period, amount_cents, status, paid_on", charges);
 insert("setta_costs", "month, category, amount_cents", costs);
 insert("setta_market", "scenario, gyms, basis", [
-  ["conservador", 14, "Gimnasios que ya probaron SETTA más los que pidieron demo"],
-  ["base", 30, "Gimnasios independientes con los que hubo contacto en el año 1"],
+  ["conservador", 20, "Gimnasios que ya probaron SETTA más los que pidieron demo"],
+  ["base", 40, "Gimnasios independientes con los que hubo contacto en el año 1"],
   ["optimista", 80, "Gimnasios independientes de Quito, Guayaquil y Cuenca en la lista de prospección"],
 ]);
 

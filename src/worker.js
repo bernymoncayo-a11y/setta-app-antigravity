@@ -2637,6 +2637,12 @@ function holtForecast(y, h) {
 
 // Sales funnel: paying gyms × (1 − churn) + pilots that convert. New pilots at the pace of the last 6 months;
 // the pilots running today decide spread over the next 3 months.
+function monthsBetween(from, to) {
+  const [fy, fm] = from.split("-").map(Number);
+  const [ty, tm] = to.split("-").map(Number);
+  return (ty - fy) * 12 + (tm - fm);
+}
+
 function funnelForecast(series, list, h, override = {}) {
   const last = series[series.length - 1];
   let paying = last.payingGyms;
@@ -2651,7 +2657,10 @@ function funnelForecast(series, list, h, override = {}) {
   const payers = list.filter((c) => c.start_date);
   const fee = (average(payers.map((c) => c.monthly_fee_cents)) ?? 0) / 100;
   const license = (average(payers.map((c) => c.license_cents)) ?? 0) / 100;
-  const queue = [last.pilotGyms / 3, last.pilotGyms / 3, last.pilotGyms / 3];
+  // How long a pilot takes to decide, measured: average months from pilot start to the first payment (1 to 3).
+  const lags = payers.filter((c) => c.pilot_start).map((c) => monthsBetween(c.pilot_start.slice(0, 7), c.start_date.slice(0, 7)));
+  const lag = Math.min(3, Math.max(1, Math.round(average(lags) ?? 3)));
+  const queue = Array.from({ length: lag }, () => last.pilotGyms / lag);
   const values = [];
   const licenses = [];
   const clients = [];
@@ -2669,7 +2678,7 @@ function funnelForecast(series, list, h, override = {}) {
     licenses.push(converts * license);
     flows.push({ lost, lostSoFar, withoutChurn });
   }
-  return { values, licenses, clients, flows, params: { conversion, churn, fee, license, newPilots } };
+  return { values, licenses, clients, flows, params: { conversion, churn, fee, license, newPilots, lag } };
 }
 
 // The contracts as they were known on a given day: later payments and cancellations had not happened.

@@ -162,7 +162,10 @@ try {
   expect("más mercado, más gimnasios nuevos", bass("optimista").newGyms > b10.newGyms, [b10.newGyms, bass("optimista").newGyms].join(" · "));
   expect("comparación: lineal, Holt y embudo", ["linear", "holt", "funnel"].every((id) => model(id)?.months.length === 12), JSON.stringify(fc.comparison?.map((m) => m.id)));
   expect("lineal: MRR plano si no creció", near(model("linear").endMrr, 300), model("linear").endMrr);
-  expect("embudo: 1/3 de los pilotos convierte el primer mes", near(model("funnel").months[0].mrr, 400) && near(model("funnel").months[0].licenses, 1150 / 3), JSON.stringify(model("funnel").months[0]));
+  const fpar = model("funnel").params;
+  const firstConverts = (fc.history.at(-1).pilotGyms / fpar.lag) * fpar.conversion;
+  expect("embudo: el retraso del piloto sale de los datos (1 a 3 meses)", [1, 2, 3].includes(fpar.lag), JSON.stringify(fpar));
+  expect("embudo: el primer mes convierte la parte de los pilotos que decide ese mes", near(model("funnel").months[0].mrr, 300 + firstConverts * 300) && near(model("funnel").months[0].licenses, firstConverts * 1150), JSON.stringify([model("funnel").months[0], fpar]));
   expect("meta de ventas = 1,3 × lo facturado en 12 meses", fc.goal.lastYearSales === 1450 && near(fc.goal.target, 1885) && fc.goal.factor === 1.3, JSON.stringify(fc.goal));
   expect("equilibrio: MRR ≥ costos del último mes", fc.costsAhead === 460 && model("linear").breakeven === null, [fc.costsAhead, model("linear").breakeven].join(" · "));
   const fsc = (id) => fc.funnelScenarios?.find((x) => x.scenario === id);

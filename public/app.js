@@ -1854,7 +1854,7 @@ const SETTA_COST_LABELS = { nomina: "Nómina (tu sueldo con IESS y beneficios)",
 const SETTA_COST_REFERENCE = { nomina: 1894.92, infraestructura: 26, marketing: 300 };
 
 function emptyAdmin() {
-  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with" };
+  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with", planScenario: "base", forecastTech: false, decisionQuestion: "first" };
 }
 
 // ---------------------------------------------------------------- line charts
@@ -1968,7 +1968,7 @@ function adminStatus(panel, label) {
 function renderAdmin() {
   const titles = {
     "admin-summary": ["Resumen", "Cómo va SETTA como empresa: clientes, ingreso recurrente, costos y su Balanced Scorecard."],
-    "admin-forecast": ["Proyección", "Ingresos y gimnasios de los próximos 12 meses con el modelo que mejor predijo los meses ya cerrados, y el techo de mercado según el modelo de difusión de Bass."],
+    "admin-forecast": ["Proyección", "Cuántos gimnasios y cuánto dinero esperamos en los próximos 12 meses, mes a mes y en tres caminos."],
     "admin-gyms": ["Gimnasios", "Todos los gimnasios que usan SETTA, su contrato y cuánto usan la app."],
     "admin-charges": ["Cobros", "Licencias y fees de mantenimiento que SETTA cobra a cada gimnasio."],
     "admin-costs": ["Costos", "Lo que le cuesta a SETTA operar cada mes."],
@@ -2036,7 +2036,7 @@ function renderAdminSummary() {
       "Aprendizaje y crecimiento": "¿El producto crea hábito y la plataforma escala con IA y bajo costo?",
     },
   });
-  return tiles + yearCard + strategy + scorecard + chart + table;
+  return tiles + yearCard + strategy + renderDecisionBot(data) + scorecard + chart + table;
 }
 
 // Each Bass scenario keeps its color in every chart, card and table of the forecast.
@@ -2109,13 +2109,17 @@ function renderAdminForecast() {
       <div class="${breakevens.length ? "is-good" : "is-risk"}"><small>PUNTO DE EQUILIBRIO</small><strong>${breakevens.length ? monthLabel(breakevens[0]) : "Aún no"}</strong><span>${data.costsAhead ? `costos de ${money(data.costsAhead)}/mes${gymsNeeded ? ` = unos ${gymsNeeded} gimnasios pagando` : ""}` : "registra los costos"}</span></div>
     </div></section>`;
 
+  // Bass is drawn on cumulative adopters: with under one new gym a month, the monthly count is 0 or 1 and
+  // reads as noise; the cumulative curve is what Bass describes (the S of adoption) and it never goes down.
+  const running = (list) => list.reduce((out, v) => [...out, (out[out.length - 1] || 0) + v], []);
+  const realAdopted = running(history.map((row) => row.adopters));
   const adoptionChart = lineChart({
-    id: "bass-adoption", label: "Gimnasios nuevos por mes: reales y según Bass", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
+    id: "bass-adoption", label: "Gimnasios que adoptaron SETTA, acumulado: reales y según Bass", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
     series: [
-      { label: "Gimnasios nuevos (reales)", cls: "s-real", values: [...history.map((row) => row.adopters), ...data.future.map(() => null)] },
-      ...models.map((m) => ({ label: `${m.scenario} · m = ${m.market}`, cls: cls(m), dashed: true, values: [...m.fitted, ...m.months.map((row) => row.adopters)] })),
+      { label: "Adoptaron (reales)", cls: "s-real", values: [...realAdopted, ...data.future.map(() => null)] },
+      ...models.map((m) => ({ label: `${m.scenario} · m = ${m.market}`, cls: cls(m), dashed: true, values: [...running(m.fitted), ...m.months.map((row) => row.cumulative)] })),
     ],
-    note: "A la izquierda de «Hoy», la curva punteada es el ajuste de Bass a los gimnasios que empezaron a pagar cada mes; a la derecha, su proyección. La campana sube por imitación y baja cuando el mercado se va llenando.",
+    note: `Acumulado: cada punto es el total de gimnasios que empezaron a pagar hasta ese mes. A la izquierda de «Hoy», el ajuste de Bass; a la derecha, su proyección desde los ${data.bass.adopted} reales. Se ajusta al total acumulado porque es la forma de la curva de Bass y no baja nunca.`,
   });
 
   const mrrChart = lineChart({
@@ -2129,24 +2133,26 @@ function renderAdminForecast() {
   });
 
   // One view at a time: paying with churn, paying if nobody cancelled, or the gyms lost to churn.
+  const gone = data.bass.adopted - ref.payingGyms;
   const churnView = ["with", "without", "lost"].includes(state.admin.churnView) ? state.admin.churnView : "with";
   const churnViews = {
     with: { tab: "Con churn", pick: (row) => row.clients, real: true,
       lead: (m) => `${number1(m.endClients)} pagando`, note: `Gimnasios que siguen pagando: cada mes se suman los nuevos de Bass y cancela el ${percent(data.bass.churn)} de los que pagan, como en el año 1.` },
-    without: { tab: "Sin churn", pick: (row) => row.withoutChurn, real: true,
-      lead: (m) => `${number1(m.endWithoutChurn)} pagando`, note: "Lo que pasaría si ningún gimnasio cancelara: se suman todos los nuevos de Bass y nadie se va." },
-    lost: { tab: "Perdidos por churn", pick: null, real: false,
-      lead: (m) => `${number1(m.lostGyms)} perdidos · −${money(m.mrrLostToChurn)}/mes`, note: "Gimnasios que cancelan, acumulados mes a mes. Es la diferencia entre «sin churn» y «con churn»." },
+    without: { tab: "Sin churn", pick: (row) => row.withoutChurn + gone, real: true, history: realAdopted,
+      lead: (m) => `${number1(m.endWithoutChurn + gone)} pagando`, note: "Lo que pasaría si ningún gimnasio cancelara: todos los que adoptaron SETTA, los reales y los nuevos de Bass. Es la curva acumulada de arriba." },
+    lost: { tab: "Perdidos por churn", pick: null, real: true, history: realAdopted.map((v, i) => v - history[i].payingGyms),
+      lead: (m) => `${number1(m.lostGyms + gone)} perdidos · −${money(m.mrrLostToChurn)}/mes`, note: "Gimnasios que cancelaron desde el inicio, los reales y los que espera el churn. Es la diferencia entre «sin churn» y «con churn»." },
   };
   const view = churnViews[churnView];
+  // Gyms that already cancelled: adopted minus the ones paying today.
   const lostSoFar = (m) => m.months.reduce((out, row) => [...out, (out[out.length - 1] || 0) + row.lost], []);
   const payingChart = lineChart({
     id: `bass-paying-${churnView}`, label: `Gimnasios: ${view.tab.toLowerCase()}`, months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: number1,
     series: [
-      ...(view.real ? [{ label: "Pagando (reales)", cls: "s-real", values: [...history.map((row) => row.payingGyms), ...data.future.map(() => null)] }] : []),
+      { label: churnView === "lost" ? "Cancelaron (reales)" : churnView === "without" ? "Adoptaron (reales)" : "Pagando (reales)", cls: "s-real", values: [...(view.history || history.map((row) => row.payingGyms)), ...data.future.map(() => null)] },
       ...models.map((m) => ({
         label: m.scenario, cls: cls(m), tipSkip: [at],
-        values: [...Array(at).fill(null), view.real ? ref.payingGyms : 0, ...(view.pick ? m.months.map(view.pick) : lostSoFar(m))],
+        values: [...Array(at).fill(null), churnView === "lost" ? gone : churnView === "without" ? data.bass.adopted : ref.payingGyms, ...(view.pick ? m.months.map(view.pick) : lostSoFar(m).map((v) => v + gone))],
       })),
     ],
     note: view.note,
@@ -2266,12 +2272,11 @@ function renderAdminForecast() {
       <p class="chart-note">${isFunnel ? "El embudo no sabe cuándo se acaba el mercado: Bass, abajo, pone ese techo. Úsalos juntos: el embudo para el plan y el presupuesto del año, Bass para saber hasta dónde puede crecer SETTA." : "Bass y los demás modelos quedan abajo para comparar."}</p></section>`;
   })() : "";
 
-  return `${tiles}
-    ${recommended}
+  const technical = `${tiles}
     ${explainer}
     ${broken.map((m) => `<div class="notice warning">${escapeHtml(m.scenario)}: ${escapeHtml(m.error)}</div>`).join("")}
-    <section class="card chart-card"><p class="section-label">ADOPCIÓN · CURVA DE BASS</p><h2>Gimnasios nuevos por mes</h2>
-      <p class="muted">Lo que modela Bass: cuántos gimnasios empiezan a pagar cada mes. Con un mercado más grande, la curva sigue subiendo más tiempo.</p>
+    <section class="card chart-card"><p class="section-label">ADOPCIÓN · CURVA DE BASS</p><h2>Gimnasios que adoptaron SETTA, en total</h2>
+      <p class="muted">Bass dibuja una S: al principio adoptan pocos, después muchos por imitación y al final se frena porque el mercado se llena. Con un mercado más grande, la curva sigue subiendo más tiempo.</p>
       ${adoptionChart}</section>
     <section class="scenarios">${cards}</section>
     <section class="card chart-card"><p class="section-label">HISTÓRICO Y PROYECCIÓN · 12 MESES</p><h2>Ingreso recurrente (MRR)</h2>
@@ -2288,6 +2293,100 @@ function renderAdminForecast() {
     ${comparison}
     ${renderMarketCard(data)}
     ${table}`;
+
+  // ---- The page everyone reads: the plan in whole gyms, month by month, from the recommended funnel model.
+  const fs = data.funnelScenarios || [];
+  const fp = (data.comparison.find((m) => m.id === "funnel") || {}).params;
+  if (!fs.length || !fp) return technical;
+  const NAMES = { conservador: "Si vamos lento", base: "Si seguimos igual", optimista: "Si vamos rápido" };
+  const SHORT = { conservador: "Lento", base: "Igual", optimista: "Rápido" };
+  const COLORS = { conservador: "s-2", base: "s-1", optimista: "s-3" };
+  const whole = (v) => new Intl.NumberFormat("es-EC", { maximumFractionDigits: 0 }).format(v);
+  const costs = data.costsAhead || 0;
+  // Whole gyms: the model gives expected values (0,7 gyms); a gym enters in the month the running total
+  // of expected gyms reaches the next whole one, and the same for cancellations. Totals match the model.
+  const plan = (sc) => {
+    let joined = 0, left = 0, expectedIn = 0, prevWithout = ref.payingGyms;
+    return sc.months.map((row) => {
+      expectedIn += row.withoutChurn - prevWithout;
+      prevWithout = row.withoutChurn;
+      const joins = Math.round(expectedIn) - joined;
+      const leaves = Math.round(row.lostSoFar) - left;
+      joined += joins; left += leaves;
+      const paying = ref.payingGyms + joined - left;
+      const fees = paying * fp.fee;
+      const licenses = joins * fp.license;
+      return { month: row.month, joins, leaves, paying, fees, licenses, sold: fees + licenses, profit: fees + licenses - costs };
+    });
+  };
+  const plans = fs.map((sc) => ({ ...sc, name: NAMES[sc.scenario] || sc.label, color: COLORS[sc.scenario], rows: plan(sc) }))
+    .map((sc) => ({ ...sc, end: sc.rows[sc.rows.length - 1], sold: sc.rows.reduce((t, r) => t + r.sold, 0), joins: sc.rows.reduce((t, r) => t + r.joins, 0), leaves: sc.rows.reduce((t, r) => t + r.leaves, 0) }));
+  const base = plans.find((sc) => sc.scenario === "base") || plans[0];
+  const pace = data.bass.adopted / history.length;
+  const pilotsForOne = fp.conversion ? 1 / fp.conversion : null;
+  const emptyMonths = history.filter((row, i) => i > 0 && !row.adopters).length;
+
+  const hero = `<section class="card plan-hero" data-key="plan-hero"><p class="section-label">PROYECCIÓN · PRÓXIMOS 12 MESES</p>
+    <h2>Hoy ${ref.payingGyms} gimnasios nos pagan ${money(ref.mrr)} al mes. En ${monthLabel(lastFuture)}, si seguimos igual, serán ${base.end.paying} y ${money(base.end.fees)} al mes.</h2>
+    <div class="plan-choices">${plans.map((sc) => `<div class="${sc.color}"><span class="scenario-tag"><i class="lc-swatch ${sc.color}"></i>${sc.name}</span><strong>${sc.end.paying} gimnasios</strong><b>${money(sc.end.fees)} al mes</b><small>${sc.joins} entran · ${sc.leaves} se van · vende ${fmtShort(sc.sold)} en el año</small></div>`).join("")}</div>
+  </section>`;
+
+  const rules = `<section class="card plan-rules" data-key="plan-rules"><p class="section-label">CÓMO CRECE SETTA</p><h2>Tres reglas, sacadas de lo que pasó este año</h2>
+    <ol class="plan-steps">
+      <li><b>1</b><div><strong>Gimnasios prueban SETTA gratis</strong><span>Este año, ${number1(fp.newPilots * 3)} pruebas nuevas cada 3 meses.</span></div></li>
+      <li><b>2</b><div><strong>Casi todos se quedan y pagan</strong><span>${Math.round(fp.conversion * 10)} de cada 10 pruebas terminan pagando ${money(fp.license)} de licencia y ${money(fp.fee)} al mes.</span></div></li>
+      <li><b>3</b><div><strong>Algunos se van</strong><span>De cada 100 gimnasios que pagan, ${number1(fp.churn * 100)} cancelan cada mes. Eso es el churn.</span></div></li>
+    </ol>
+    <p class="plan-callout">${emptyMonths ? `Este año hubo ${emptyMonths} ${emptyMonths === 1 ? "mes" : "meses"} sin gimnasio nuevo.` : `Este año entró al menos un gimnasio nuevo <b>todos los meses</b> (${number1(pace)} al mes en promedio).`}${pilotsForOne ? ` Para que siga entrando uno cada mes hacen falta ${number1(pilotsForOne)} pruebas nuevas al mes; hoy hay ${number1(fp.newPilots)}.` : ""}</p>
+  </section>`;
+
+  const gymsChart = lineChart({
+    id: "plan-gyms", label: "Gimnasios que pagan: reales y tres caminos", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg", format: whole,
+    series: [
+      { label: "Pagan (real)", cls: "s-real", values: [...history.map((row) => row.payingGyms), ...data.future.map(() => null)] },
+      ...plans.map((sc) => ({ label: sc.name, cls: sc.color, dashed: sc.scenario !== "base", tipSkip: [at], values: [...Array(at).fill(null), ref.payingGyms, ...sc.rows.map((r) => r.paying)] })),
+    ],
+    note: "Cada escalón es un gimnasio que entra o que se va.",
+  });
+  const moneyChart = lineChart({
+    id: "plan-money", label: "Dinero que entra cada mes por fees: real y tres caminos", months, divider: at, dividerLabel: `Hoy · ${monthLabel(data.referenceMonth)}`, height: "lg",
+    series: [
+      { label: "Cobrado (real)", cls: "s-real", values: [...history.map((row) => row.mrr), ...data.future.map(() => null)] },
+      ...plans.map((sc) => ({ label: sc.name, cls: sc.color, dashed: sc.scenario !== "base", tipSkip: [at], values: [...Array(at).fill(null), ref.mrr, ...sc.rows.map((r) => r.fees)] })),
+    ],
+    note: `Gimnasios que pagan × ${money(fp.fee)}. Los gastos de SETTA son ${money(costs)} al mes: hoy ya se cubren ${costs ? number1(ref.mrr / costs) : "—"} veces.`,
+  });
+
+  const pick = plans.find((sc) => sc.scenario === state.admin.planScenario) || base;
+  const planSwitch = `<div class="routine-switcher" role="tablist" aria-label="Elegir camino">${plans.map((sc) => `<button role="tab" aria-selected="${sc === pick}" class="${sc === pick ? "active" : ""}" data-action="admin-plan-scenario" data-view="${sc.scenario}">${SHORT[sc.scenario] || sc.name}</button>`).join("")}</div>`;
+  const monthTable = `<section class="card money-card" data-key="plan-table"><p class="section-label">MES A MES</p><h2>Qué pasa cada mes</h2>
+    <p class="muted">Elige un camino. Cada fila dice cuántos gimnasios entran y se van, cuántos pagan, cuánto se vende y cuánto queda después de los gastos (${money(costs)} al mes).</p>
+    ${planSwitch}
+    <div class="money-table plan-table" role="table" aria-label="Plan mes a mes: ${escapeHtml(pick.name)}">
+      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span><span role="columnheader">Entran</span><span role="columnheader">Se van</span><span role="columnheader">Pagan</span><span role="columnheader">Vendido</span><span role="columnheader">Queda</span></div>
+      ${pick.rows.map((r) => `<div class="money-row" role="row"><span role="cell">${monthLabel(r.month)}</span><span role="cell" class="${r.joins ? "is-up" : ""}">${r.joins ? `+${r.joins}` : "0"}</span><span role="cell" class="${r.leaves ? "is-down" : ""}">${r.leaves ? `−${r.leaves}` : "0"}</span><span role="cell">${r.paying}</span><span role="cell">${money(r.sold)}<small>${r.licenses ? `${money(r.fees)} fees + ${money(r.licenses)} lic.` : "solo fees"}</small></span><span role="cell" class="${r.profit < 0 ? "is-negative" : ""}">${money(r.profit)}</span></div>`).join("")}
+      <div class="money-row money-total" role="row"><span role="cell">Año</span><span role="cell">+${pick.joins}</span><span role="cell">−${pick.leaves}</span><span role="cell">${pick.end.paying}</span><span role="cell">${money(pick.sold)}</span><span role="cell">${money(pick.sold - costs * pick.rows.length)}</span></div>
+    </div>
+    <p class="chart-note">El modelo calcula promedios (por ejemplo 0,7 gimnasios en un mes); aquí se cuenta un gimnasio en el mes en que el total esperado llega al siguiente número entero, así que los totales del año coinciden con el modelo.</p></section>`;
+
+  const metGoal = plans.filter((sc) => sc.sold >= goal.target).length;
+  const goals = `<section class="card gym-stats-card" data-key="plan-goals"><p class="section-label">¿LLEGAMOS?</p><h2>La meta del año y los gastos</h2>
+    <div class="gym-stats">
+      <div class="${base.sold >= goal.target ? "is-good" : "is-risk"}"><small>META: VENDER ${fmtShort(goal.target)}</small><strong>${base.sold >= goal.target ? "Sí" : "No"}</strong><span>${goalPct} % más que el año pasado (${fmtShort(goal.lastYearSales)}). Si seguimos igual: ${fmtShort(base.sold)}. ${metGoal} de ${plans.length} caminos llegan.</span></div>
+      <div class="${ref.mrr >= costs ? "is-good" : "is-risk"}"><small>¿CUBRIMOS LOS GASTOS?</small><strong>${ref.mrr >= costs ? "Sí" : "Aún no"}</strong><span>Entran ${money(ref.mrr)} al mes y se gastan ${money(costs)}.</span></div>
+      <div><small>EL PEOR CAMINO</small><strong>${plans[0].end.paying} gimnasios</strong><span>${escapeHtml(plans[0].name.toLowerCase())}: menos pruebas y el doble de cancelaciones. ${plans[0].end.paying > ref.payingGyms ? "Aun así crece." : "No crece."}</span></div>
+      <div><small>¿QUÉ TAN CONFIABLE?</small><strong>${percent(fs.length && data.comparison.find((m) => m.id === "funnel")?.mape || 0)}</strong><span>error al predecir ${bt.months.map(monthLabel).join(", ")} con datos hasta ${monthLabel(bt.cut || data.referenceMonth)}.</span></div>
+    </div></section>`;
+
+  const techToggle = `<button class="btn ghost full" data-action="admin-forecast-tech" aria-expanded="${Boolean(state.admin.forecastTech)}">${state.admin.forecastTech ? "Ocultar el detalle técnico" : "Ver el detalle técnico: Bass, prueba hacia atrás y otros modelos"}</button>`;
+  return `${hero}
+    ${rules}
+    <section class="card chart-card" data-key="plan-gyms-card"><p class="section-label">GIMNASIOS</p><h2>¿Cuántos gimnasios nos pagan?</h2>${gymsChart}</section>
+    <section class="card chart-card" data-key="plan-money-card"><p class="section-label">DINERO</p><h2>¿Cuánto entra cada mes?</h2>${moneyChart}</section>
+    ${monthTable}
+    ${goals}
+    ${techToggle}
+    ${state.admin.forecastTech ? technical : ""}`;
 }
 
 async function saveMarket() {
@@ -2559,6 +2658,83 @@ function kpiValue(kpi, value = kpi.value) {
   if (kpi.unit === "months") return `${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(value)} meses`;
   if (kpi.unit === "count") return formatNumber(value);
   return kpi.unit === "usd" ? money(value, 2) : percent(value);
+}
+
+// Mini bot of the scorecard: free, in the browser, only with the scorecard's own figures. Each answer is
+// a rule a manager can check: what is under target, what each indicator drives, and the initiative it carries.
+const DECISION_QUESTIONS = [
+  ["first", "¿Qué decido primero?"],
+  ["risk", "¿Dónde está el riesgo?"],
+  ["good", "¿Qué va bien?"],
+  ["map", "¿Se cumple el mapa estratégico?"],
+  ["plan", "Plan de 90 días"],
+];
+
+function decisionAnswer(data, question) {
+  const kpis = data.kpis;
+  const objectives = data.objectives || [];
+  const gap = (k) => (k.met === null || k.target === null || k.value === null ? null : k.better === "lower" ? (k.value - k.target) / Math.abs(k.target || 1) : (k.target - k.value) / Math.abs(k.target || 1));
+  const show = (k) => `${escapeHtml(k.name)}: <b>${kpiValue(k)}</b> (meta ${k.better === "lower" ? "≤" : "≥"} ${kpiValue(k, k.target)})`;
+  const objectiveOf = (k) => objectives.find((o) => o.id === k.objective);
+  const below = kpis.filter((k) => k.met === false);
+  const noData = kpis.filter((k) => k.met === null);
+  const leads = (k) => objectiveOf(k)?.drives || [];
+  // Priority: a lead indicator under target whose driven objective is also under target fixes the cause;
+  // then the biggest gap. Lead before lag: the lag only moves when the lead moves.
+  const drivenBelow = (k) => leads(k).some((id) => below.some((b) => b.objective === id));
+  const ranked = below.slice().sort((a, b) => (drivenBelow(b) - drivenBelow(a)) || ((b.kind === "Impulsor") - (a.kind === "Impulsor")) || ((gap(b) || 0) - (gap(a) || 0)));
+  const totals = data.totals || {};
+  const mrr = totals.mrr || 0;
+  const monthCosts = totals.year ? totals.year.costs / 12 : null;
+
+  if (question === "first") {
+    if (!ranked.length) return `<p><b>Todo lo medido está en meta.</b> La decisión es no cambiar lo que funciona y subir una meta: la que más sobra es ${show(kpis.filter((k) => k.met).sort((a, b) => (gap(a) || 0) - (gap(b) || 0))[0])}.</p>${noData.length ? `<p>Antes, mide lo que falta: ${noData.map((k) => escapeHtml(k.name)).join(", ")}.</p>` : ""}`;
+    return `<p>Ordené lo que está bajo meta: primero lo que causa otros problemas, después lo que está más lejos de su meta.</p><ol>${ranked.slice(0, 3).map((k) => `<li><b>${escapeHtml(k.decision || "Revisar este indicador")}</b><br><small>Por qué: ${show(k)}, ${percent(Math.abs(gap(k)))} lejos de la meta.${leads(k).length ? ` Mueve ${leads(k).join(", ")}.` : ""}</small></li>`).join("")}</ol>`;
+  }
+  if (question === "risk") {
+    const items = [];
+    below.forEach((k) => items.push(`${show(k)}.`));
+    if (monthCosts !== null) items.push(mrr >= monthCosts ? `Caja: el MRR (${money(mrr)}) cubre ${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(mrr / monthCosts)} veces los costos del mes (${money(monthCosts)}). Riesgo bajo.` : `Caja: el MRR (${money(mrr)}) no cubre los costos del mes (${money(monthCosts)}). Faltan ${money(monthCosts - mrr)}.`);
+    if (totals.payingGyms) items.push(`Concentración: cada gimnasio es ${percent(1 / totals.payingGyms)} del MRR. Si se va uno, se pierden ${money(mrr / totals.payingGyms)} al mes.`);
+    noData.forEach((k) => items.push(`Sin datos: ${escapeHtml(k.name)}. No se puede decidir sobre lo que no se mide.`));
+    return `<ul>${items.map((t) => `<li>${t}</li>`).join("")}</ul>`;
+  }
+  if (question === "good") {
+    const good = kpis.filter((k) => k.met).sort((a, b) => (gap(a) || 0) - (gap(b) || 0));
+    if (!good.length) return "<p>Aún no hay indicadores en meta.</p>";
+    return `<p>${good.length} de ${kpis.length} indicadores están en meta. Los más holgados:</p><ul>${good.slice(0, 4).map((k) => `<li>${show(k)}.</li>`).join("")}</ul><p><b>Decisión:</b> cuando un indicador está muy por encima de la meta, la meta es fácil. Súbela el próximo trimestre.</p>`;
+  }
+  if (question === "map") {
+    const lines = objectives.filter((o) => o.drives.length).map((o) => {
+      const own = kpis.filter((k) => k.objective === o.id && k.met !== null);
+      const ownOk = own.length && own.every((k) => k.met);
+      const targets = o.drives.flatMap((id) => kpis.filter((k) => k.objective === id && k.met !== null));
+      const targetsOk = targets.length && targets.every((k) => k.met);
+      if (!own.length || !targets.length) return `<li><b>${o.id} → ${o.drives.join(", ")}</b>: faltan datos para probarlo.</li>`;
+      if (ownOk && !targetsOk) return `<li><b>${o.id} → ${o.drives.join(", ")}: no se cumple.</b> ${escapeHtml(o.name)} está en meta, pero lo que impulsa no. Revisa esta hipótesis.</li>`;
+      if (!ownOk && targetsOk) return `<li><b>${o.id} → ${o.drives.join(", ")}</b>: el resultado está en meta, pero ${escapeHtml(o.name.toLowerCase())} no. Es una alerta temprana: puede caer después.</li>`;
+      return `<li><b>${o.id} → ${o.drives.join(", ")}</b>: ${ownOk ? "se cumple." : "los dos están bajo meta, la relación se sostiene. Arregla primero el de abajo."}</li>`;
+    });
+    return `<p>Cada flecha del mapa es una hipótesis: si mejora lo de abajo, mejora lo de arriba. Así está cada una con los datos:</p><ul>${lines.join("")}</ul>`;
+  }
+  if (question === "plan") {
+    const picks = ranked.length ? ranked.slice(0, 3) : kpis.filter((k) => k.met === null).slice(0, 3);
+    const steps = picks.length ? picks : kpis.slice(0, 1);
+    const month = (n) => monthLabel(monthShiftLocal(data.today.slice(0, 7), n));
+    return `<ol>${steps.map((k, i) => `<li><b>${month(i)}:</b> ${escapeHtml(k.decision || `medir ${k.name}`)}<br><small>Se mide con: ${escapeHtml(k.name)} (hoy ${k.value === null ? "sin dato" : kpiValue(k)}).</small></li>`).join("")}<li><b>${month(3)}:</b> revisar el scorecard completo y ajustar metas.</li></ol>`;
+  }
+  return "";
+}
+
+function renderDecisionBot(data) {
+  const asked = state.admin.decisionQuestion;
+  const answer = asked ? decisionAnswer(data, asked) : "";
+  const title = DECISION_QUESTIONS.find(([id]) => id === asked)?.[1];
+  return `<section class="card decision-bot" data-key="decision-bot"><p class="section-label">ASISTENTE DE DECISIONES · GRATIS, CON TUS DATOS</p>
+    <div class="decision-head"><span class="coach-avatar">${icon("sparkles")}</span><div><h2>¿Qué decido con estos números?</h2><p class="muted">Lee el scorecard y te recomienda qué hacer. Toca una pregunta.</p></div></div>
+    <div class="coach-chips decision-chips">${DECISION_QUESTIONS.map(([id, text]) => `<button class="chip${asked === id ? " active" : ""}" data-action="decision-ask" data-view="${id}">${text}</button>`).join("")}</div>
+    ${asked ? `<div class="decision-answer" data-key="decision:${asked}"><p class="decision-q">${escapeHtml(title)}</p><div class="coach-md">${answer}</div></div>` : ""}
+  </section>`;
 }
 
 function renderScorecard(data, options = {}) {
@@ -3861,6 +4037,9 @@ function handleAction(element) {
   if (action === "admin-costs-save") saveAdminCosts();
   if (action === "admin-market-save") saveMarket();
   if (action === "admin-churn-view") { state.admin.churnView = element.dataset.view; render(); }
+  if (action === "decision-ask") { state.admin.decisionQuestion = state.admin.decisionQuestion === element.dataset.view ? null : element.dataset.view; render(); }
+  if (action === "admin-plan-scenario") { state.admin.planScenario = element.dataset.view; render(); }
+  if (action === "admin-forecast-tech") { state.admin.forecastTech = !state.admin.forecastTech; render(); }
   if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }
   if (action === "finance-retry") reloadFinance();
   if (action === "finance-risk") { state.gymView = "panel"; state.gymFilter = "risk"; state.gymMembers = emptyMembers(); render(); }
