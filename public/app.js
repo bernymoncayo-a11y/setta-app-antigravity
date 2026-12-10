@@ -3018,6 +3018,40 @@ const COACH_SUGGESTIONS = [
   "¿Qué significa RIR 2 y cómo lo calculo?",
 ];
 
+// Suggestions built from the member's own data: the exercise they train most,
+// their last session and their week; the generic ones fill the gaps.
+function coachSuggestions() {
+  const out = [];
+  const history = [...exerciseHistory().values()].sort((a, b) => b.sessions.length - a.sessions.length);
+  const last = state.workouts[0];
+  if (last) out.push(`Arma mi próxima sesión con pesos según mi «${last.name}» del ${formatDate(last.workoutDate)}`);
+  if (history[0]) out.push(`¿Cuánto peso pongo hoy en ${history[0].name}?`);
+  if (history[1]) out.push(`¿Me estoy estancando en ${history[1].name}?`);
+  if (state.workouts.length) out.push("Revisa mi constancia de las últimas 4 semanas");
+  for (const text of COACH_SUGGESTIONS) if (out.length < 5) out.push(text);
+  return out.slice(0, 5);
+}
+
+// Light markdown for the coach's answers: ### headings, lists, **bold**. Escaped first.
+function coachMarkdown(text) {
+  const lines = escapeHtml(text).split("\n");
+  const html = [];
+  let list = null;
+  const close = () => { if (list) { html.push(`</${list}>`); list = null; } };
+  const inline = (line) => line.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  for (const raw of lines) {
+    const line = raw.trim();
+    let m;
+    if ((m = line.match(/^#{1,4}\s+(.*)$/))) { close(); html.push(`<h4>${inline(m[1])}</h4>`); }
+    else if ((m = line.match(/^[-•*]\s+(.*)$/))) { if (list !== "ul") { close(); list = "ul"; html.push("<ul>"); } html.push(`<li>${inline(m[1])}</li>`); }
+    else if ((m = line.match(/^\d+[.)]\s+(.*)$/))) { if (list !== "ol") { close(); list = "ol"; html.push("<ol>"); } html.push(`<li>${inline(m[1])}</li>`); }
+    else if (!line) { close(); }
+    else { close(); html.push(`<p>${inline(line)}</p>`); }
+  }
+  close();
+  return html.join("");
+}
+
 function coachConsented() {
   try { return localStorage.getItem(COACH_CONSENT_KEY) === "1"; } catch { return false; }
 }
@@ -3034,11 +3068,19 @@ function coachText(text) {
 function renderCoachModal() {
   const chat = state.coach;
   const consent = coachConsented();
-  const log = chat.messages.map((message, index) => `<div class="coach-msg is-${message.role}" data-key="coach-msg:${index}">${message.role === "assistant" ? `<span class="coach-avatar" aria-hidden="true">${icon("sparkles")}</span>` : ""}<p>${coachText(message.content)}</p></div>`).join("");
-  const empty = !chat.messages.length ? `<div class="coach-empty" data-key="coach-empty"><p class="muted">Pregunta como le preguntarías a tu entrenador. Ejemplos:</p><div class="coach-chips">${COACH_SUGGESTIONS.map((text) => `<button type="button" class="chip" data-action="coach-suggest" data-text="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}</div></div>` : "";
+  const log = chat.messages.map((message, index) => {
+    const typing = message.role === "assistant" && index === chat.revealIndex;
+    const content = typing ? message.content.slice(0, chat.revealChars) : message.content;
+    return `<div class="coach-msg is-${message.role}${typing ? " is-streaming" : ""}" data-key="coach-msg:${index}">${message.role === "assistant" ? `<span class="coach-avatar" aria-hidden="true">${icon("sparkles")}</span><div class="coach-md">${coachMarkdown(content)}</div>` : `<p>${coachText(message.content)}</p>`}</div>`;
+  }).join("");
+  const firstName = escapeHtml(state.user.displayName.split(/\s+/)[0]);
+  const intro = state.workouts.length
+    ? `Hola, ${firstName}. Ya leí tu perfil, tus récords y tus últimas sesiones. Pregúntame lo que le preguntarías a tu entrenador, o empieza por aquí:`
+    : `Hola, ${firstName}. Cuando registres sesiones te daré pesos y ajustes con tus números. Mientras tanto, pregúntame lo que quieras:`;
+  const empty = !chat.messages.length ? `<div class="coach-empty" data-key="coach-empty"><div class="coach-hero"><span class="coach-avatar is-big" aria-hidden="true">${icon("sparkles")}</span><p>${intro}</p></div><div class="coach-chips">${coachSuggestions().map((text) => `<button type="button" class="chip" data-action="coach-suggest" data-text="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}</div></div>` : "";
   const body = consent
-    ? `<div class="coach-log" aria-live="polite">${empty}${log}${chat.sending ? '<div class="coach-msg is-assistant is-typing" data-key="coach-typing"><span class="coach-avatar" aria-hidden="true">' + icon("sparkles") + '</span><p>Pensando…</p></div>' : ""}</div>${chat.error ? `<div class="notice warning" data-key="coach-error">${escapeHtml(chat.error)}</div>` : ""}`
-    : `<div class="notice" data-key="coach-consent">Para responderte, el Coach envía tu pregunta, tu perfil (edad, peso, objetivo, experiencia y limitaciones que declaraste) y un resumen de tus últimas 8 sesiones a Anthropic, el proveedor de la IA. SETTA no guarda la conversación. No reemplaza a un médico ni a tu entrenador.</div>`;
+    ? `<div class="coach-log" aria-live="polite">${empty}${log}${chat.sending ? '<div class="coach-msg is-assistant is-typing" data-key="coach-typing"><span class="coach-avatar" aria-hidden="true">' + icon("sparkles") + '</span><p class="coach-dots"><i></i><i></i><i></i><span class="sr-only">Pensando</span></p></div>' : ""}</div>${chat.error ? `<div class="notice warning" data-key="coach-error">${escapeHtml(chat.error)}</div>` : ""}`
+    : `<div class="notice" data-key="coach-consent">Para responderte, el Coach envía tu pregunta, tu perfil (edad, peso, objetivo, experiencia y limitaciones que declaraste) un resumen de tus últimas 8 sesiones, tus récords, tu constancia, la rutina que te asignó tu entrenador y las molestias que reportaste en el último mes a Anthropic, el proveedor de la IA. SETTA no guarda la conversación. No reemplaza a un médico ni a tu entrenador.</div>`;
   const foot = consent
     ? `<form id="coach-form" class="coach-form" novalidate><textarea data-coach-draft rows="2" maxlength="1500" placeholder="Escribe tu pregunta…" aria-label="Tu pregunta">${escapeHtml(chat.draft)}</textarea><button class="btn" type="submit" ${chat.sending ? "disabled" : ""} aria-label="Enviar">Enviar</button></form>`
     : `<footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="profile">Ahora no</button><button type="button" class="btn" data-action="coach-consent">Entendido</button></footer>`;
@@ -3063,6 +3105,9 @@ async function sendCoach(text) {
   try {
     const data = await api("/api/coach/chat", { method: "POST", body: JSON.stringify({ messages: chat.messages.slice(-12) }) });
     chat.messages.push({ role: "assistant", content: data.reply });
+    chat.sending = false;
+    revealCoach(chat.messages.length - 1);
+    return;
   } catch (error) {
     chat.messages.pop();
     chat.draft = question;
@@ -3071,6 +3116,31 @@ async function sendCoach(text) {
   chat.sending = false;
   render();
   scrollCoach();
+}
+
+// The answer appears as if it were being written, a few words at a time.
+function revealCoach(index) {
+  const chat = state.coach;
+  const text = chat.messages[index].content;
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    chat.revealIndex = null;
+    render();
+    scrollCoach();
+    return;
+  }
+  chat.revealIndex = index;
+  chat.revealChars = 0;
+  const step = Math.max(3, Math.ceil(text.length / 120));
+  const tick = () => {
+    if (chat.revealIndex !== index || state.modal !== "coach") { chat.revealIndex = null; render(); return; }
+    chat.revealChars = Math.min(text.length, chat.revealChars + step);
+    if (chat.revealChars >= text.length) chat.revealIndex = null;
+    render();
+    const log = document.querySelector(".coach-log");
+    if (log && log.scrollHeight - log.scrollTop - log.clientHeight < 120) log.scrollTop = log.scrollHeight;
+    if (chat.revealIndex === index) setTimeout(tick, 16);
+  };
+  tick();
 }
 
 function scrollCoach() {

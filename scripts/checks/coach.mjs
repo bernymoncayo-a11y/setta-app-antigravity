@@ -100,7 +100,8 @@ try {
   expect("modelo Opus 5.5 con effort bajo", sent?.body.model === "claude-opus-5-5" && sent.body.output_config?.effort === "low", `${sent?.body.model} ${JSON.stringify(sent?.body.output_config)}`);
   expect("fallbacks por defecto con su beta", sent?.body.fallbacks === "default" && String(sent.headers["anthropic-beta"]).includes("server-side-fallback-2026-07-01"), `${sent?.body.fallbacks} ${sent?.headers["anthropic-beta"]}`);
   expect("instrucciones fijas en caché, datos del socio aparte", sent?.body.system?.[0]?.cache_control?.type === "ephemeral" && !sent.body.system[0].text.includes("Sentadilla"));
-  expect("el contexto lleva el perfil y las sesiones del socio", system.includes("Objetivo: hypertrophy") && system.includes("Sentadilla 95 kg × 4 (RIR 1)") && system.includes("Hombro derecho sensible"), system.split("\n").slice(-3).join(" | "));
+  expect("el contexto lleva el perfil y las sesiones del socio", system.includes("Objetivo: hypertrophy") && system.includes("Sentadilla 95 kg × 4 (RIR 1)") && system.includes("Hombro derecho sensible")
+    && system.includes("1RM estimado") && system.includes("Constancia:"), system.split("\n").slice(-3).join(" | "));
   expect("nunca datos de otra cuenta", !system.includes("BetoSecreto") && !system.includes("Curl secreto"));
 
   const history = [{ role: "user", content: "Hola" }, { role: "assistant", content: "¡Hola! ¿En qué te ayudo?" }];
@@ -144,9 +145,11 @@ try {
     await page.locator('[data-action="coach-open"]').click();
     expect("pide consentimiento antes de enviar datos", await page.locator('[data-key="coach-consent"]').isVisible());
     await page.locator('[data-action="coach-consent"]').click();
+    await page.locator('[data-action="coach-suggest"]').first().waitFor();
+    expect("sugerencias con los datos del socio", (await page.locator('[data-action="coach-suggest"]').allInnerTexts()).some((t) => t.includes("Sentadilla")), (await page.locator('[data-action="coach-suggest"]').allInnerTexts()).join(" | "));
     await page.locator('[data-action="coach-suggest"]').first().click();
-    await page.locator(".coach-msg.is-assistant:not(.is-typing)").first().waitFor();
-    const bubble = await page.locator(".coach-msg.is-assistant:not(.is-typing) p").first().innerHTML();
+    await page.locator(".coach-msg.is-assistant:not(.is-typing):not(.is-streaming)").first().waitFor();
+    const bubble = await page.locator(".coach-msg.is-assistant:not(.is-typing) .coach-md").first().innerHTML();
     expect("muestra la respuesta con negritas y sin HTML del modelo", bubble.includes("<strong>baja controlado</strong>"), bubble);
     await page.locator("[data-coach-draft]").fill("<img src=x onerror=alert(1)>");
     await page.locator("#coach-form button[type=submit]").click();

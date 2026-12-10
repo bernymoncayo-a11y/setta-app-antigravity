@@ -1667,10 +1667,13 @@ Ayudas con:
 - Hábitos que afectan al entrenamiento: sueño, constancia, hidratación y nutrición general.
 
 Cómo respondes:
-- En español, con tuteo, claro y directo, como un buen entrenador de sala. Respuestas cortas: de 3 a 8 líneas o una lista breve. Amplía solo si te lo piden.
-- Usa los datos del socio (perfil y últimas sesiones) cuando ayuden, y dilo: "en tu última sesión de sentadilla hiciste…". No inventes datos que no están.
+- En español, con tuteo, con energía y criterio, como el mejor entrenador de sala que conoce al socio. Directo al grano.
+- Usa sus datos siempre que sirvan y cítalos con números: "tu mejor serie de sentadilla fue 80 kg × 6 con RIR 2". No inventes datos que no están.
+- Da números concretos: pesos para la próxima sesión (en su unidad, redondeados a discos de 2,5 kg o 5 lb), series, repeticiones, RIR y descanso. Regla de progresión de SETTA: si completó todas las series con RIR ≥ 2 sube 2,5 a 5 %; con RIR 1 repite el peso; con RIR 0 o fallos baja 5 %.
+- Formato para leer en el teléfono: una frase de respuesta directa, luego viñetas o una lista numerada corta, y termina con una línea "**Hoy:**" con la acción concreta. Encabezados cortos con ### solo si la respuesta tiene varias partes. Máximo unas 12 líneas salvo que pida un plan completo.
+- Si te pide una sesión, arma una tabla simple en lista: ejercicio — series × reps @ RIR — peso sugerido.
+- Si ves algo importante en sus datos que no preguntó (lleva días sin entrenar, se estancó en un ejercicio, reportó molestias, entrena menos de lo que se propuso), menciónalo en una línea al final.
 - Si falta un dato para responder bien, pregunta una sola cosa.
-- Pesos en la unidad del socio (kg o lb).
 
 Límites:
 - No diagnosticas lesiones ni enfermedades, ni das planes médicos, dietas clínicas o dosis de suplementos o fármacos. Ante dolor agudo, dolor que no cede, mareo, dolor en el pecho o una lesión, recomienda parar y consultar a un médico o fisioterapeuta; puedes sugerir qué evitar mientras tanto.
@@ -1749,6 +1752,46 @@ async function coachContext(env, userId) {
     }
   } else {
     lines.push("", "Todavía no registró sesiones.");
+  }
+  const [records, weeks, last, routines, issues] = await Promise.all([
+    env.SETTA_DB.prepare(
+      `SELECT exercise, COUNT(*) AS sets, MAX(weight) AS top,
+         MAX(weight * (1 + reps / 30.0)) AS e1rm, MAX(w.workout_date) AS last_date
+       FROM workout_sets ws JOIN workouts w ON w.id = ws.workout_id
+       WHERE w.user_id = ? AND ws.weight > 0 GROUP BY ws.exercise ORDER BY sets DESC LIMIT 10`,
+    ).bind(userId).all(),
+    env.SETTA_DB.prepare(
+      `SELECT COUNT(*) AS sessions, COUNT(DISTINCT strftime('%Y-%W', workout_date)) AS weeks FROM workouts
+       WHERE user_id = ? AND workout_date >= date('now', '-28 days')`,
+    ).bind(userId).first(),
+    env.SETTA_DB.prepare("SELECT MAX(workout_date) AS d FROM workouts WHERE user_id = ?").bind(userId).first(),
+    env.SETTA_DB.prepare(
+      `SELECT r.id, r.name, r.notes, g.name AS gym FROM gym_routine_assignments a
+       JOIN gym_routines r ON r.id = a.routine_id JOIN gyms g ON g.id = r.gym_id
+       JOIN gym_members gm ON gm.gym_id = r.gym_id AND gm.user_id = a.user_id AND gm.status = 'active'
+       WHERE a.user_id = ? ORDER BY a.assigned_at DESC LIMIT 2`,
+    ).bind(userId).all(),
+    env.SETTA_DB.prepare(
+      `SELECT workout_date, issue_type, issue_area FROM workouts WHERE user_id = ? AND issue_type IS NOT NULL
+       AND issue_type <> 'none' AND workout_date >= date('now', '-30 days') ORDER BY workout_date DESC LIMIT 5`,
+    ).bind(userId).all(),
+  ]);
+  if (records.results?.length) {
+    lines.push("", "Ejercicios que más hace, con su récord (1RM estimado con Epley):");
+    for (const r of records.results) lines.push(`- ${r.exercise}: ${r.sets} series registradas · peso máximo ${shown(r.top)} ${unit} · 1RM estimado ${shown(r.e1rm)} ${unit} · última vez ${r.last_date}`);
+  }
+  lines.push("", `Constancia: ${weeks?.sessions ?? 0} sesiones en los últimos 28 días${profile?.days_per_week ? ` (su meta es ${profile.days_per_week} por semana, unas ${profile.days_per_week * 4} en 4 semanas)` : ""}.`);
+  if (last?.d) lines.push(`Última sesión: ${last.d}.`);
+  for (const routine of routines.results || []) {
+    const items = await env.SETTA_DB.prepare(
+      "SELECT exercise, sets, reps, rir FROM gym_routine_exercises WHERE routine_id = ? ORDER BY position",
+    ).bind(routine.id).all();
+    lines.push("", `Rutina asignada por su entrenador en ${routine.gym}: «${routine.name}»${routine.notes ? ` (nota: ${routine.notes})` : ""}`);
+    for (const item of items.results || []) lines.push(`- ${item.exercise}: ${item.sets} × ${item.reps} @ RIR ${item.rir}`);
+  }
+  if (issues.results?.length) {
+    lines.push("", "Molestias o agujetas reportadas en los últimos 30 días:");
+    for (const i of issues.results) lines.push(`- ${i.workout_date}: ${i.issue_type === "discomfort" ? "molestia" : "agujetas"}${i.issue_area ? ` en ${i.issue_area}` : ""}`);
   }
   return lines.join("\n");
 }
