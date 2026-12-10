@@ -71,7 +71,7 @@ async function handleApi(request, env, url, ctx) {
   if (request.method === "GET" && url.pathname === "/api/auth/me") {
     const passwordRecovery = mailConfigured(env);
     if (user instanceof Response) return json({ ...(await user.json()), passwordRecovery }, user.status);
-    return json({ user: { ...publicUser(user), isAdmin: isSettaAdmin(env, user) }, passwordRecovery, coach: coachConfigured(env) });
+    return json({ user: { ...publicUser(user), isAdmin: isSettaAdmin(env, user) }, passwordRecovery, coach: true, coachMode: coachConfigured(env) ? "ai" : "rules" });
   }
   if (user instanceof Response) return user;
 
@@ -1796,10 +1796,245 @@ async function coachContext(env, userId) {
   return lines.join("\n");
 }
 
+
+// SETTA Coach without AI: a free engine that answers from the member's own
+// data with SETTA's progression rules (RIR), technique cues and consistency.
+// Used when ANTHROPIC_API_KEY is not set. Pure functions after coachData().
+const COACH_TECHNIQUE = {
+  sentadilla: { name: "Sentadilla", cues: ["Pies al ancho de hombros, puntas un poco abiertas; el peso repartido en todo el pie.", "Respira hondo y aprieta el abdomen antes de bajar (bracing); suelta el aire arriba.", "Baja con las rodillas siguiendo la línea de los pies, hasta que la cadera quede a la altura de la rodilla o más abajo si mantienes la espalda neutra.", "Sube empujando el piso, pecho y cadera a la vez."], error: "Rodillas que se van hacia adentro o talones que se levantan: baja la carga y trabaja el rango.", warm: true },
+  banca: { name: "Press de banca", cues: ["Escápulas juntas y hacia abajo, ligero arco en la espalda alta; glúteos y pies firmes.", "Agarre un poco más ancho que los hombros, muñecas rectas sobre los codos.", "Baja controlado hasta tocar la parte baja del pecho, codos a unos 45–70° del torso.", "Empuja la barra hacia arriba y un poco hacia los hombros."], error: "Rebotar la barra en el pecho o abrir los codos a 90°: castiga el hombro.", warm: true },
+  muerto: { name: "Peso muerto", cues: ["Barra sobre la mitad del pie, espinillas cerca de la barra.", "Agarra, saca el pecho y tensa los dorsales (\"aprieta las axilas\") antes de tirar.", "Empuja el piso con las piernas; la barra sube pegada al cuerpo.", "Termina de pie con glúteos, sin echarte hacia atrás."], error: "Espalda redondeada o tirar con los brazos: baja peso y arranca cada repetición desde cero.", warm: true },
+  rumano: { name: "Peso muerto rumano", cues: ["Rodillas apenas flexionadas y fijas.", "Lleva la cadera hacia atrás como para cerrar una puerta con el glúteo.", "La barra baja pegada a los muslos hasta sentir el estiramiento del femoral, con la espalda neutra.", "Sube apretando glúteos."], error: "Convertirlo en sentadilla (doblar rodillas) o redondear la espalda.", warm: true },
+  remo: { name: "Remo con barra", cues: ["Torso inclinado a unos 30–45°, espalda neutra y abdomen firme.", "Tira la barra hacia el ombligo llevando los codos atrás.", "Junta escápulas arriba y baja controlado.", "Sin balancear el torso para subir el peso."], error: "Usar impulso del torso: si necesitas balancearte, el peso es alto.", warm: true },
+  militar: { name: "Press militar", cues: ["De pie, glúteos y abdomen apretados, costillas abajo.", "Barra en la parte alta del pecho, codos un poco por delante.", "Empuja vertical y mete la cabeza \"por la ventana\" al pasar la barra.", "Termina con la barra sobre la mitad del pie."], error: "Arquear la zona lumbar para empujar: aprieta glúteos y baja el peso.", warm: true },
+  hip: { name: "Hip thrust", cues: ["Escápulas apoyadas en el banco, barra sobre la cadera con almohadilla.", "Pies a una distancia que deje las espinillas verticales arriba.", "Sube empujando con los talones hasta alinear rodilla, cadera y hombros.", "Mentón al pecho y pausa de un segundo arriba apretando glúteos."], error: "Hiperextender la zona lumbar arriba en lugar de terminar con glúteos.", warm: true },
+  jalon: { name: "Jalón al pecho", cues: ["Pecho alto y una ligera inclinación hacia atrás.", "Inicia bajando las escápulas, luego tira con los codos hacia abajo.", "La barra llega a la parte alta del pecho.", "Sube controlado hasta estirar los dorsales."], error: "Tirar con los brazos o llevar la barra detrás de la nuca.", warm: false },
+  dominada: { name: "Dominadas", cues: ["Agarre un poco más ancho que los hombros, cuerpo firme.", "Baja las escápulas antes de flexionar los codos.", "Sube hasta que el mentón pase la barra.", "Baja completo y controlado."], error: "Medias repeticiones o balanceo: usa banda o máquina asistida.", warm: false },
+  curl: { name: "Curl de bíceps", cues: ["Codos pegados al costado y quietos.", "Sube sin mover el torso.", "Aprieta arriba y baja en 2–3 segundos.", "Estira completo abajo."], error: "Balancear el cuerpo: es la señal de que el peso es alto.", warm: false },
+  zancada: { name: "Zancadas", cues: ["Paso largo, torso erguido.", "La rodilla de atrás baja casi hasta el piso.", "La rodilla de adelante sigue la línea del pie.", "Empuja con el talón de adelante para volver."], error: "Paso muy corto que carga la rodilla de adelante.", warm: false },
+  fondos: { name: "Fondos", cues: ["Hombros abajo, lejos de las orejas.", "Torso un poco inclinado para pecho, vertical para tríceps.", "Baja hasta que el codo llegue a unos 90°.", "Sube sin bloquear de golpe."], error: "Bajar demasiado con los hombros hacia adelante: molesta el hombro.", warm: false },
+};
+const COACH_KEYWORDS = [
+  ["banca", "banca"], ["sentadilla", "sentadilla"], ["rumano", "rumano"], ["muerto", "muerto"], ["remo", "remo"],
+  ["militar", "militar"], ["hip", "hip"], ["jalon", "jalon"], ["dominad", "dominada"], ["curl", "curl"], ["zancad", "zancada"], ["fondo", "fondos"],
+];
+const LOWER_BODY = ["piernas", "gluteos"];
+
+function coachNorm(text) {
+  return String(text || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+
+async function coachData(env, userId) {
+  const profile = await env.SETTA_DB.prepare("SELECT * FROM training_profiles WHERE user_id = ?").bind(userId).first();
+  const workouts = (await env.SETTA_DB.prepare(
+    `SELECT id, name, workout_date, issue_type, issue_area FROM workouts WHERE user_id = ? ORDER BY workout_date DESC, id DESC LIMIT 60`,
+  ).bind(userId).all()).results || [];
+  const sets = (await env.SETTA_DB.prepare(
+    `SELECT workout_id, exercise, exercise_slug, muscle_group, weight, reps, rir FROM workout_sets
+     WHERE workout_id IN (SELECT id FROM workouts WHERE user_id = ? ORDER BY workout_date DESC, id DESC LIMIT 60)
+     ORDER BY workout_id, set_order`,
+  ).bind(userId).all()).results || [];
+  const routine = await env.SETTA_DB.prepare(
+    `SELECT r.id, r.name, g.name AS gym FROM gym_routine_assignments a JOIN gym_routines r ON r.id = a.routine_id
+     JOIN gyms g ON g.id = r.gym_id JOIN gym_members gm ON gm.gym_id = r.gym_id AND gm.user_id = a.user_id AND gm.status = 'active'
+     WHERE a.user_id = ? ORDER BY a.assigned_at DESC LIMIT 1`,
+  ).bind(userId).first();
+  const routineItems = routine ? ((await env.SETTA_DB.prepare(
+    "SELECT exercise, exercise_slug, muscle_group, sets, reps, rir FROM gym_routine_exercises WHERE routine_id = ? ORDER BY position",
+  ).bind(routine.id).all()).results || []) : [];
+  const user = await env.SETTA_DB.prepare("SELECT display_name FROM users WHERE id = ?").bind(userId).first();
+  return { profile, workouts, sets, routine: routine ? { ...routine, items: routineItems } : null, name: String(user?.display_name || "").split(/\s+/)[0] };
+}
+
+function coachRules(data, question, today) {
+  const unit = data.profile?.weight_unit === "lb" ? "lb" : "kg";
+  const step = unit === "lb" ? 5 : 2.5;
+  const shownW = (kg) => (unit === "lb" ? kg * 2.20462 : kg);
+  const fmt = (kg) => `${(Math.round(shownW(kg) * 10) / 10).toLocaleString("es-EC")} ${unit}`;
+  const roundW = (kg) => { const v = Math.round(shownW(kg) / step) * step; return unit === "lb" ? v / 2.20462 : v; };
+  const e1rm = (w, r) => w * (1 + r / 30);
+  const q = coachNorm(question);
+  const MES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+  const dd = (d) => (d ? `${Number(d.slice(8, 10))} ${MES[Number(d.slice(5, 7)) - 1]}` : "");
+  const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+  // Exercise history: newest first.
+  const byWorkout = new Map(data.workouts.map((w) => [w.id, w]));
+  const ex = new Map();
+  for (const s of data.sets) {
+    const w = byWorkout.get(s.workout_id);
+    if (!w) continue;
+    const key = s.exercise_slug || coachNorm(s.exercise);
+    if (!ex.has(key)) ex.set(key, { key, name: s.exercise, group: coachNorm(s.muscle_group), sessions: new Map() });
+    const e = ex.get(key);
+    if (!e.sessions.has(w.id)) e.sessions.set(w.id, { date: w.workout_date, sets: [] });
+    e.sessions.get(w.id).sets.push({ weight: Number(s.weight), reps: Number(s.reps), rir: Number(s.rir) });
+  }
+  const list = [...ex.values()].map((e) => {
+    const sessions = [...e.sessions.values()].sort((a, b) => (a.date < b.date ? 1 : -1)).map((s) => ({
+      ...s, top: Math.max(...s.sets.map((x) => x.weight)), best: Math.max(...s.sets.map((x) => e1rm(x.weight, x.reps))),
+    }));
+    return { ...e, sessions, count: sessions.length };
+  }).sort((a, b) => b.count - a.count);
+
+  const advice = (e) => {
+    const last = e.sessions[0];
+    const work = last.sets.filter((x) => x.weight >= last.top * 0.9);
+    const minRir = Math.min(...work.map((x) => x.rir));
+    const reps = Math.round(work.reduce((s, x) => s + x.reps, 0) / work.length);
+    const lower = LOWER_BODY.some((g) => e.group.includes(g));
+    let next = last.top;
+    let why;
+    if (minRir >= 2) { next = roundW(last.top * (lower ? 1.05 : 1.025)); if (next <= last.top) next = last.top + (unit === "lb" ? 5 / 2.20462 : 2.5); why = `terminaste con RIR ${minRir} o más: te sobró margen, toca subir`; }
+    else if (minRir === 1) { why = "llegaste a RIR 1: mantén el peso y busca una repetición más por serie"; }
+    else { next = roundW(last.top * 0.95); why = "llegaste al fallo (RIR 0): baja un 5 % y recupera la técnica"; }
+    return { last, next, reps, minRir, why, sets: work.length };
+  };
+  // Stalled: the best estimated 1RM of the last 3 sessions is no better than the 3 before.
+  const blocks = (e) => {
+    const b = e.sessions.map((s) => s.best);
+    const recent = Math.max(...b.slice(0, 3));
+    const before = Math.max(...b.slice(3, 6));
+    return { recent, before };
+  };
+  const stalled = (e) => {
+    if (e.sessions.length < 4) return false;
+    const { recent, before } = blocks(e);
+    return recent <= before * 1.01;
+  };
+  const matchKeys = COACH_KEYWORDS.filter(([word]) => q.includes(word)).map(([, key]) => key);
+  const matched = list.filter((e) => matchKeys.some((k) => coachNorm(e.name).includes(k === "jalon" ? "jalon" : k === "hip" ? "hip" : k)));
+  const focus = matched.length ? matched : [];
+  const has = (...words) => words.some((w) => q.includes(w));
+  const lastDate = data.workouts[0]?.workout_date || null;
+  const since = lastDate ? daysBetween(lastDate, today) : null;
+  const goal = data.profile?.days_per_week || null;
+  const last28 = data.workouts.filter((w) => daysBetween(w.workout_date, today) < 28);
+  const issues = data.workouts.filter((w) => w.issue_type && w.issue_type !== "none" && daysBetween(w.workout_date, today) <= 30);
+  const name = data.name ? `${data.name}, ` : "";
+
+  const nudge = () => {
+    const notes = [];
+    if (since !== null && since >= 5) notes.push(`llevas ${since} días sin registrar sesión: lo más importante hoy es volver, aunque sea con 80 % de la carga`);
+    const st = list.find((e) => e.count >= 4 && stalled(e));
+    if (st && !focus.includes(st)) notes.push(`tu ${st.name} no mejora hace 3 sesiones; pregúntame «¿me estoy estancando en ${st.name}?»`);
+    if (issues.length && !has("dolor", "molest", "lesion", "duele")) notes.push(`reportaste ${issues[0].issue_type === "discomfort" ? "molestia" : "agujetas"}${issues[0].issue_area ? ` en ${issues[0].issue_area.toLowerCase()}` : ""} el ${dd(issues[0].workout_date)}; vigílalo`);
+    return notes.length ? `\n\n**Ojo:** ${notes[0]}.` : "";
+  };
+
+  if (!data.workouts.length) {
+    return `${name}todavía no tienes sesiones registradas, así que no puedo calcular tus cargas.\n\n- Registra tu primera sesión con peso, repeticiones y RIR de cada serie.\n- Elige un peso que puedas mover con técnica limpia dejando 2–3 repeticiones en reserva (RIR 2–3).\n- Desde la segunda sesión te digo cuánto subir en cada ejercicio.\n\n**Hoy:** entrena y registra cada serie; mañana te armo el plan con tus números.`;
+  }
+
+  // Pain or discomfort: safety first.
+  if (has("dolor", "duele", "molest", "lesion", "lastim")) {
+    const lines = [`${name}con dolor la regla es simple: **no entrenes a través del dolor**.`, "", "### Qué hacer", "- Dolor agudo, punzante, que no cede o con hinchazón: para y consulta a un médico o fisioterapeuta.", "- Molestia leve: baja la carga un 20–30 %, acorta el rango hasta donde no moleste y avisa a tu entrenador.", "- Mantén entrenando lo que no duele: el movimiento sin dolor ayuda a recuperar."];
+    if (issues.length) lines.push("", "### Lo que registraste", ...issues.slice(0, 3).map((i) => `- ${dd(i.workout_date)}: ${i.issue_type === "discomfort" ? "molestia" : "agujetas"}${i.issue_area ? ` en ${i.issue_area.toLowerCase()}` : ""}`));
+    lines.push("", "**Hoy:** si la molestia sigue, cambia los ejercicios que la provocan por una variante sin dolor y regístralo en la sesión.");
+    return lines.join("\n");
+  }
+
+  // RIR explained with their own data.
+  if (has("rir", "reserva")) {
+    const all = data.sets.filter((s) => byWorkout.has(s.workout_id) && last28.some((w) => w.id === s.workout_id));
+    const avg = all.length ? all.reduce((s, x) => s + Number(x.rir), 0) / all.length : null;
+    const zero = all.filter((x) => Number(x.rir) === 0).length;
+    return [`**RIR = repeticiones en reserva**: cuántas repeticiones más podrías haber hecho con buena técnica al terminar la serie.`, "", "- RIR 0: llegaste al fallo.", "- RIR 1–2: zona ideal para ganar fuerza y músculo con poco desgaste.", "- RIR 3–4: series de técnica o de calentamiento.", "", "### Tus números (últimas 4 semanas)",
+      avg === null ? "- Aún no hay series registradas en ese período." : `- Tu RIR promedio es **${avg.toFixed(1).replace(".", ",")}** en ${all.length} series${zero ? `; ${zero} series al fallo` : ", sin series al fallo"}.`,
+      avg !== null && avg > 2.5 ? "- Estás dejando mucho margen: puedes subir cargas con confianza." : avg !== null && avg < 1.2 ? "- Vas muy cerca del fallo: te va a costar recuperar; apunta a RIR 1–2." : "- Estás en buen rango.", "", "**Hoy:** en cada serie pregúntate al terminar «¿cuántas más podía hacer bien?» y anótalo honesto: de eso salen tus pesos."].join("\n");
+  }
+
+  // Technique.
+  if (has("tecnica", "como hago", "como se hace", "ejecucion", "postura", "forma correcta", "como hacer")) {
+    const key = matchKeys[0];
+    const t = COACH_TECHNIQUE[key];
+    if (!t) return `Dime el ejercicio y te doy los puntos clave. Tengo técnica de: ${Object.values(COACH_TECHNIQUE).map((x) => x.name.toLowerCase()).join(", ")}.`;
+    const mine = focus[0];
+    const extra = mine ? `\n\n### Con tus datos\n- Última vez: ${dd(mine.sessions[0].date)}, ${fmt(mine.sessions[0].top)} como serie más pesada.\n- Graba una serie de lado con ese peso y compárala con los puntos de arriba.` : "";
+    return `### ${t.name}: puntos clave\n${t.cues.map((c, i) => `${i + 1}. ${c}`).join("\n")}\n\n**Error común:** ${t.error}${extra}\n\n**Hoy:** haz las 2 primeras series con 60 % del peso pensando solo en el punto que más te cuesta.${nudge()}`;
+  }
+
+  // Warm-up.
+  if (has("calent")) {
+    const e = focus[0] || list[0];
+    const a = advice(e);
+    const w = a.next;
+    return `### Calentamiento para ${e.name} (trabajo: ${fmt(w)})\n1. 5 minutos de cardio suave y movilidad de cadera y hombros.\n2. Barra o carga mínima × 10.\n3. ${fmt(roundW(w * 0.5))} × 6.\n4. ${fmt(roundW(w * 0.7))} × 4.\n5. ${fmt(roundW(w * 0.85))} × 2.\n6. Empiezas tus series de ${fmt(w)}.\n\n**Hoy:** las series de aproximación no se registran como series de trabajo; descansa 1 minuto entre ellas.`;
+  }
+
+  // Rest times.
+  if (has("descanso", "descansar", "cuanto descanso")) {
+    return `### Descanso entre series\n- Básicos pesados (sentadilla, peso muerto, press de banca, press militar): **2–3 minutos**.\n- Accesorios (remo con mancuerna, jalón, zancadas): **90 segundos**.\n- Aislamiento (curl, extensiones, elevaciones): **60 segundos**.\n\nSi descansas menos y bajan mucho las repeticiones, estás perdiendo estímulo. La app tiene temporizador de descanso al completar cada serie.\n\n**Hoy:** usa el temporizador y no mires el celular entre series largas.${nudge()}`;
+  }
+
+  // Plateau.
+  if (has("estanc", "no subo", "no avanzo", "plateau", "no progreso", "atascad")) {
+    const targets = focus.length ? focus : list.filter((e) => e.count >= 4 && stalled(e));
+    if (!targets.length) return `${name}revisé tus ejercicios y **ninguno está estancado**: tu 1RM estimado subió en las últimas 3 sesiones en todos los que hacen falta comparar.\n\n${list.slice(0, 3).map((e) => `- ${e.name}: de ${fmt(e.sessions[Math.min(3, e.count - 1)].best)} a ${fmt(e.sessions[0].best)} de 1RM estimado.`).join("\n")}\n\n**Hoy:** sigue la progresión normal: pregúntame cuánto peso poner.`;
+    const e = targets[0];
+    const s = e.sessions.slice(0, 4);
+    const isStalled = stalled(e);
+    const peak = Math.max(...e.sessions.slice(0, 3).map((x) => x.top));
+    return `### ${e.name}: ${isStalled ? "sí, estás estancado" : "todavía progresas"}\nTu 1RM estimado en las últimas sesiones: ${s.map((x) => `${fmt(x.best)} (${dd(x.date)})`).join(" → ")}.\n\n${isStalled ? `### Plan para salir (3 semanas)\n1. **Semana 1 (descarga):** ${fmt(roundW(peak * 0.85))}, mismas series, RIR 3.\n2. **Semana 2:** cambia el rango a 4 × 5 con ${fmt(roundW(peak * 1.025))}, RIR 2.\n3. **Semana 3:** vuelve a tu rango habitual con ${fmt(roundW(peak * 1.025))}.\n- Revisa sueño (${data.profile?.sleep_hours ? `declaraste ${data.profile.sleep_hours} h` : "apunta a 7–9 h"}) y come suficiente proteína.` : `Tu mejor 1RM estimado de las últimas 3 sesiones (${fmt(blocks(e).recent)}) supera al de las 3 anteriores (${fmt(blocks(e).before)}): no cambies nada, sigue la progresión por RIR.`}\n\n**Hoy:** ${isStalled ? `empieza la descarga con ${fmt(roundW(peak * 0.85))}` : "sigue el plan"}.`;
+  }
+
+  // Weight for today.
+  if (has("peso", "cuanto", "subir", "carga", "kilo", "libra", "pongo")) {
+    const targets = (focus.length ? focus : list.slice(0, 3)).slice(0, 4);
+    const lines = targets.map((e) => {
+      const a = advice(e);
+      return `- **${e.name}: ${fmt(a.next)}** × ${a.reps} (${a.sets} series). La última vez (${dd(a.last.date)}) hiciste ${fmt(a.last.top)} × ${a.reps} y ${a.why}.`;
+    });
+    return `${name}con tu último registro, esto toca:\n\n${lines.join("\n")}\n\n**Regla SETTA:** RIR 2 o más → subes; RIR 1 → repites peso y buscas una repetición más; RIR 0 → bajas 5 %.\n\n**Hoy:** carga ${fmt(advice(targets[0]).next)} en ${targets[0].name} y apunta el RIR real de cada serie.${nudge()}`;
+  }
+
+  // Next session.
+  if (has("sesion", "rutina", "plan", "arma", "toca hoy", "que entreno", "que hago hoy", "entrenar hoy", "proxima")) {
+    if (data.routine?.items?.length) {
+      const rows = data.routine.items.map((it) => {
+        const e = list.find((x) => x.key === it.exercise_slug || coachNorm(x.name) === coachNorm(it.exercise));
+        const w = e ? advice(e).next : null;
+        return `- **${it.exercise}** — ${it.sets} × ${it.reps} @ RIR ${String(it.rir).replace(".", ",")}${w ? ` — ${fmt(w)}` : " — elige un peso para RIR " + it.rir}`;
+      });
+      return `### ${data.routine.name} (rutina de tu entrenador en ${data.routine.gym})\n${rows.join("\n")}\n\nLas series, repeticiones y RIR son de tu entrenador; yo solo ajusto el peso con tus registros.\n\n**Hoy:** sigue este orden y descansa 2–3 min en los básicos.${nudge()}`;
+    }
+    const names = [];
+    for (const w of data.workouts) if (!names.includes(w.name)) names.push(w.name);
+    const recent = names.filter((n) => data.workouts.some((w) => w.name === n && daysBetween(w.workout_date, today) <= 21));
+    const pick = recent.length ? recent[recent.length - 1] : names[0];
+    const lastOf = data.workouts.find((w) => w.name === pick);
+    const exercises = [];
+    for (const s of data.sets) if (s.workout_id === lastOf.id && !exercises.includes(s.exercise_slug || coachNorm(s.exercise))) exercises.push(s.exercise_slug || coachNorm(s.exercise));
+    const rows = exercises.map((k) => list.find((e) => e.key === k)).filter(Boolean).map((e) => {
+      const a = advice(e);
+      return `- **${e.name}** — ${a.sets} × ${a.reps} @ RIR 2 — **${fmt(a.next)}**${a.next > a.last.top ? " ↑" : a.next < a.last.top ? " ↓" : " ="}`;
+    });
+    return `### Tu próxima sesión: ${pick}\nEs la que más tiempo llevas sin repetir (última: ${dd(lastOf.workout_date)}).\n${rows.join("\n")}\n\n↑ subes · = repites buscando una rep más · ↓ bajas para recuperar técnica.\n\n**Hoy:** ${rows.length} ejercicios, unos ${Math.round(rows.length * 13 + 10)} minutos. Calienta con 2–3 series de aproximación en el primero.${nudge()}`;
+  }
+
+  // Consistency.
+  if (has("constancia", "semana", "frecuen", "dias", "habito", "consisten", "cuanto entreno", "revisa")) {
+    const weeks = [0, 1, 2, 3].map((k) => data.workouts.filter((w) => { const d = daysBetween(w.workout_date, today); return d >= 7 * k && d < 7 * (k + 1); }).length);
+    const total = weeks.reduce((s, x) => s + x, 0);
+    const target = goal ? goal * 4 : null;
+    const pct = target ? Math.round((total / target) * 100) : null;
+    const worst = weeks.indexOf(Math.min(...weeks));
+    return `### Tu constancia (últimas 4 semanas)\n- **${total} sesiones**${target ? ` de ${target} que te propusiste (${pct} %)` : ""}.\n- Por semana, de la más reciente a la más antigua: ${weeks.join(" · ")}.\n- Última sesión: ${dd(lastDate)}${since !== null ? ` (hace ${since} ${since === 1 ? "día" : "días"})` : ""}.\n\n${pct === null ? "Pon tu meta de días por semana en tu perfil y te digo cómo vas." : pct >= 90 ? "Vas excelente: así es como se progresa." : pct >= 70 ? `Vas bien, pero la semana ${worst + 1} (${weeks[worst]} sesiones) bajó el promedio.` : "Estás por debajo de tu meta: mejor 3 días fijos que 5 que no se cumplen."}\n\n**Hoy:** ${since !== null && since >= 3 ? "entrena hoy; tu próxima sesión ya está lista, pídeme «arma mi sesión»." : `agenda tus próximos ${goal || 3} días en la agenda de la app.`}${nudge()}`;
+  }
+
+  // Overview.
+  const top = list.slice(0, 3).map((e) => { const a = advice(e); return `- ${e.name}: mejor serie ${fmt(e.sessions[0].top)}; próximo ${fmt(a.next)}.`; });
+  return `${name}esto es lo que veo en tus datos:\n\n### Resumen\n- ${last28.length} sesiones en 4 semanas${goal ? ` (meta: ${goal * 4})` : ""}; última el ${dd(lastDate)}.\n${top.join("\n")}\n\nPuedo armarte la próxima sesión con pesos, decirte cuánto cargar en un ejercicio, revisar si te estancaste, explicarte la técnica o el calentamiento de un ejercicio, o revisar tu constancia.\n\n**Hoy:** pídeme «arma mi próxima sesión».${nudge()}`;
+}
+
 async function coachChat(request, env, user) {
-  if (!coachConfigured(env)) return json({ error: "El Coach con IA no está activado en esta instalación." }, 503);
   const parsed = coachMessages(await readJson(request));
   if (parsed.error) return json({ error: parsed.error }, 400);
+  // Without an API key the free engine answers from the member's data.
+  if (!coachConfigured(env)) {
+    const data = await coachData(env, user.id);
+    return json({ reply: coachRules(data, parsed.messages.at(-1).content, gymCalendar().today), remaining: null, mode: "rules" });
+  }
 
   const day = new Date().toISOString().slice(0, 10);
   const usage = await env.SETTA_DB.prepare("SELECT messages FROM coach_usage WHERE user_id = ? AND day = ?").bind(user.id, day).first();

@@ -802,11 +802,11 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .coach-body { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: var(--space-3); }
 .coach-log { flex: 1; min-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-3); padding-bottom: var(--space-2); overscroll-behavior: contain; }
 .coach-msg { display: flex; gap: var(--space-2); align-items: flex-start; max-width: 92%; animation: coach-in .22s ease-out both; }
-.coach-msg p { margin: 0; padding: 10px 14px; border-radius: var(--radius-lg); font-size: var(--text-body); line-height: 1.45; overflow-wrap: anywhere; }
+.coach-msg > p { margin: 0; padding: 10px 14px; border-radius: var(--radius-lg); font-size: var(--text-body); line-height: 1.45; overflow-wrap: anywhere; }
 .coach-msg.is-user { align-self: flex-end; }
 .coach-msg.is-user p { background: var(--color-accent); color: var(--color-accent-ink); border-bottom-right-radius: var(--radius-sm); }
-.coach-msg.is-assistant p { background: var(--color-surface-2); border: 1px solid var(--color-line); border-bottom-left-radius: var(--radius-sm); }
-.coach-msg.is-typing p { color: var(--color-text-2); }
+.coach-msg.is-assistant > p { background: var(--color-surface-2); border: 1px solid var(--color-line); border-bottom-left-radius: var(--radius-sm); }
+.coach-msg.is-typing > p { color: var(--color-text-2); }
 .coach-avatar { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius-full); background: rgba(var(--accent-rgb), .16); color: var(--color-accent); }
 .coach-avatar svg { width: 16px; height: 16px; }
 .coach-empty { display: grid; gap: var(--space-3); }

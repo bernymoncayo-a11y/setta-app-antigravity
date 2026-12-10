@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v31-coach-pro";
+const CACHE_VERSION = "setta-shell-v32-coach-free";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/exercises.json", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {

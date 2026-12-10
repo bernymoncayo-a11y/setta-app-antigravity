@@ -114,6 +114,7 @@ const state = {
   authMode: "login",
   modal: null,
   coachEnabled: false,
+  coachMode: "rules",
   coach: { messages: [], draft: "", sending: false, error: null },
   tutorialStep: 0,
   tutorialSnapshot: null,
@@ -691,6 +692,7 @@ async function boot() {
     const me = await api("/api/auth/me").catch((error) => error.data || {});
     state.recovery = Boolean(me.passwordRecovery);
     state.coachEnabled = Boolean(me.coach);
+    state.coachMode = me.coachMode === "ai" ? "ai" : "rules";
     // A recovery link goes first: it asks for the new password even when this
     // browser still has a session.
     if (state.resetToken) {
@@ -3027,9 +3029,10 @@ function coachSuggestions() {
   if (last) out.push(`Arma mi próxima sesión con pesos según mi «${last.name}» del ${formatDate(last.workoutDate)}`);
   if (history[0]) out.push(`¿Cuánto peso pongo hoy en ${history[0].name}?`);
   if (history[1]) out.push(`¿Me estoy estancando en ${history[1].name}?`);
+  if (history[0]) out.push(`Calentamiento para ${history[0].name}`);
   if (state.workouts.length) out.push("Revisa mi constancia de las últimas 4 semanas");
   for (const text of COACH_SUGGESTIONS) if (out.length < 5) out.push(text);
-  return out.slice(0, 5);
+  return out.slice(0, 6);
 }
 
 // Light markdown for the coach's answers: ### headings, lists, **bold**. Escaped first.
@@ -3058,7 +3061,7 @@ function coachConsented() {
 
 function renderProfileCoach() {
   if (!state.coachEnabled) return "";
-  return `<div class="profile-coach" data-key="profile-coach"><span class="metric-icon">${icon("sparkles")}</span><div><strong>Pregúntale al Coach</strong><small>Técnica, progresión, RIR y recomendaciones con tus datos.</small></div><button class="btn" data-action="coach-open">Abrir chat</button></div>`;
+  return `<div class="profile-coach" data-key="profile-coach"><span class="metric-icon">${icon("sparkles")}</span><div><strong>Pregúntale al Coach</strong><small>${state.coachMode === "ai" ? "Técnica, progresión, RIR y recomendaciones con tus datos." : "Tu próxima sesión con pesos, estancamientos, técnica, calentamiento y constancia, calculados con tus registros."}</small></div><button class="btn" data-action="coach-open">Abrir chat</button></div>`;
 }
 
 function coachText(text) {
@@ -3067,7 +3070,7 @@ function coachText(text) {
 
 function renderCoachModal() {
   const chat = state.coach;
-  const consent = coachConsented();
+  const consent = state.coachMode === "rules" || coachConsented();
   const log = chat.messages.map((message, index) => {
     const typing = message.role === "assistant" && index === chat.revealIndex;
     const content = typing ? message.content.slice(0, chat.revealChars) : message.content;
@@ -3075,7 +3078,7 @@ function renderCoachModal() {
   }).join("");
   const firstName = escapeHtml(state.user.displayName.split(/\s+/)[0]);
   const intro = state.workouts.length
-    ? `Hola, ${firstName}. Ya leí tu perfil, tus récords y tus últimas sesiones. Pregúntame lo que le preguntarías a tu entrenador, o empieza por aquí:`
+    ? `Hola, ${firstName}. Ya leí tu perfil, tus récords y tus últimas sesiones${state.coachMode === "rules" ? "; calculo tus pesos con las reglas de progresión de SETTA y nada sale de la app" : ""}. Pregúntame lo que le preguntarías a tu entrenador, o empieza por aquí:`
     : `Hola, ${firstName}. Cuando registres sesiones te daré pesos y ajustes con tus números. Mientras tanto, pregúntame lo que quieras:`;
   const empty = !chat.messages.length ? `<div class="coach-empty" data-key="coach-empty"><div class="coach-hero"><span class="coach-avatar is-big" aria-hidden="true">${icon("sparkles")}</span><p>${intro}</p></div><div class="coach-chips">${coachSuggestions().map((text) => `<button type="button" class="chip" data-action="coach-suggest" data-text="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}</div></div>` : "";
   const body = consent
@@ -3086,7 +3089,7 @@ function renderCoachModal() {
     : `<footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="profile">Ahora no</button><button type="button" class="btn" data-action="coach-consent">Entendido</button></footer>`;
   return `<div class="modal-backdrop" data-key="backdrop:coach" data-exit data-dismiss><section class="modal coach-modal" role="dialog" aria-modal="true" aria-label="SETTA Coach">
     <span class="sheet-grabber" aria-hidden="true"></span>
-    ${sheetHead("SETTA COACH · IA", "Pregúntale al Coach")}
+    ${sheetHead(state.coachMode === "ai" ? "SETTA COACH · IA" : "SETTA COACH · CON TUS DATOS", "Pregúntale al Coach")}
     <div class="modal-body coach-body">${body}</div>
     ${foot}
   </section></div>`;
