@@ -1854,7 +1854,7 @@ const SETTA_COST_LABELS = { nomina: "Nómina (tu sueldo con IESS y beneficios)",
 const SETTA_COST_REFERENCE = { nomina: 1894.92, infraestructura: 26, marketing: 300 };
 
 function emptyAdmin() {
-  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with", planScenario: "base", forecastTech: false, decisionQuestion: "first" };
+  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with", planScenario: "base", forecastTech: false, churn: emptyPanel(), advisor: { messages: [], draft: "", sending: false, error: null } };
 }
 
 // ---------------------------------------------------------------- line charts
@@ -2036,7 +2036,8 @@ function renderAdminSummary() {
       "Aprendizaje y crecimiento": "¿El producto crea hábito y la plataforma escala con IA y bajo costo?",
     },
   });
-  return tiles + yearCard + strategy + renderDecisionBot(data) + scorecard + chart + table;
+  const churn = adminData("churn", "/api/admin/churn");
+  return tiles + yearCard + renderAdvisor(data, churn) + renderChurnSection(churn) + strategy + scorecard + chart + table;
 }
 
 // Each Bass scenario keeps its color in every chart, card and table of the forecast.
@@ -2664,13 +2665,14 @@ function kpiValue(kpi, value = kpi.value) {
 // a rule a manager can check: what is under target, what each indicator drives, and the initiative it carries.
 const DECISION_QUESTIONS = [
   ["first", "¿Qué decido primero?"],
+  ["churn", "¿Qué gimnasio se nos puede ir?"],
   ["risk", "¿Dónde está el riesgo?"],
   ["good", "¿Qué va bien?"],
   ["map", "¿Se cumple el mapa estratégico?"],
   ["plan", "Plan de 90 días"],
 ];
 
-function decisionAnswer(data, question) {
+function decisionAnswer(data, question, churn = null) {
   const kpis = data.kpis;
   const objectives = data.objectives || [];
   const gap = (k) => (k.met === null || k.target === null || k.value === null ? null : k.better === "lower" ? (k.value - k.target) / Math.abs(k.target || 1) : (k.target - k.value) / Math.abs(k.target || 1));
@@ -2689,10 +2691,22 @@ function decisionAnswer(data, question) {
 
   if (question === "first") {
     if (!ranked.length) return `<p><b>Todo lo medido está en meta.</b> La decisión es no cambiar lo que funciona y subir una meta: la que más sobra es ${show(kpis.filter((k) => k.met).sort((a, b) => (gap(a) || 0) - (gap(b) || 0))[0])}.</p>${noData.length ? `<p>Antes, mide lo que falta: ${noData.map((k) => escapeHtml(k.name)).join(", ")}.</p>` : ""}`;
-    return `<p>Ordené lo que está bajo meta: primero lo que causa otros problemas, después lo que está más lejos de su meta.</p><ol>${ranked.slice(0, 3).map((k) => `<li><b>${escapeHtml(k.decision || "Revisar este indicador")}</b><br><small>Por qué: ${show(k)}, ${percent(Math.abs(gap(k)))} lejos de la meta.${leads(k).length ? ` Mueve ${leads(k).join(", ")}.` : ""}</small></li>`).join("")}</ol>`;
+    const urgent = riskyGyms.filter((g) => g.risk === "alto");
+    const churnFirst = urgent.length ? `<li><b>Retener a ${urgent.slice(0, 2).map((g) => escapeHtml(g.name)).join(" y ")}</b><br><small>Por qué: el modelo de machine learning los marca con riesgo alto de churn. Cada gimnasio que se va resta ${money(300)} al mes y baja el NRR.</small></li>` : "";
+    return `<p>Ordené lo que está bajo meta: primero lo que causa otros problemas, después lo que está más lejos de su meta.${urgent.length ? " Arriba va el churn, porque perder un cliente cuesta más que ganar uno." : ""}</p><ol>${churnFirst}${ranked.slice(0, 3).map((k) => `<li><b>${escapeHtml(k.decision || "Revisar este indicador")}</b><br><small>Por qué: ${show(k)}, ${percent(Math.abs(gap(k)))} lejos de la meta.${leads(k).length ? ` Mueve ${leads(k).join(", ")}.` : ""}</small></li>`).join("")}</ol>`;
+  }
+  const ml = churn && churn.model ? churn : null;
+  const riskyGyms = ml ? ml.gyms.filter((g) => g.risk !== "bajo") : [];
+  if (question === "churn") {
+    if (!churn) return "<p>Cargando el modelo de churn…</p>";
+    const head = `<p>En 12 meses cancelaron <b>${churn.lostYear}</b> ${churn.lostYear === 1 ? "gimnasio" : "gimnasios"} (churn promedio ${percent(churn.yearRate || 0)} al mes, ${money(churn.mrrLostYear)} de MRR perdido).</p>`;
+    if (!ml) return `${head}<p>${escapeHtml(churn.note || "El modelo aún no tiene datos.")}</p>`;
+    const list = riskyGyms.length ? riskyGyms.slice(0, 4) : ml.gyms.slice(0, 2);
+    return `${head}<p>El modelo de machine learning ordena a los gimnasios por el abandono que espera de sus socios este mes:</p><ol>${list.map((g) => `<li><b>${escapeHtml(g.name)}</b> · riesgo ${g.risk}<br><small>${g.reasons.length ? escapeHtml(g.reasons.join("; ")) : `abandono esperado ${percent(g.predictedRate || 0)}`}. ${g.active} socios activos.</small></li>`).join("")}</ol><p><b>Decisión:</b> visita esta semana ${escapeHtml(list[0].name)}: revisa con el dueño por qué sus socios entrenan menos y que sus entrenadores asignen rutinas. Cada gimnasio que se va son ${money(300)} al mes.</p>`;
   }
   if (question === "risk") {
     const items = [];
+    if (riskyGyms.length) items.push(`Churn: el modelo de machine learning marca ${riskyGyms.length} ${riskyGyms.length === 1 ? "gimnasio" : "gimnasios"} en riesgo (${riskyGyms.slice(0, 3).map((g) => escapeHtml(g.name)).join(", ")}). Son ${money(riskyGyms.length * 300)} de MRR en juego.`);
     below.forEach((k) => items.push(`${show(k)}.`));
     if (monthCosts !== null) items.push(mrr >= monthCosts ? `Caja: el MRR (${money(mrr)}) cubre ${new Intl.NumberFormat("es-EC", { maximumFractionDigits: 1 }).format(mrr / monthCosts)} veces los costos del mes (${money(monthCosts)}). Riesgo bajo.` : `Caja: el MRR (${money(mrr)}) no cubre los costos del mes (${money(monthCosts)}). Faltan ${money(monthCosts - mrr)}.`);
     if (totals.payingGyms) items.push(`Concentración: cada gimnasio es ${percent(1 / totals.payingGyms)} del MRR. Si se va uno, se pierden ${money(mrr / totals.payingGyms)} al mes.`);
@@ -2726,15 +2740,117 @@ function decisionAnswer(data, question) {
   return "";
 }
 
-function renderDecisionBot(data) {
-  const asked = state.admin.decisionQuestion;
-  const answer = asked ? decisionAnswer(data, asked) : "";
-  const title = DECISION_QUESTIONS.find(([id]) => id === asked)?.[1];
-  return `<section class="card decision-bot" data-key="decision-bot"><p class="section-label">ASISTENTE DE DECISIONES · GRATIS, CON TUS DATOS</p>
-    <div class="decision-head"><span class="coach-avatar">${icon("sparkles")}</span><div><h2>¿Qué decido con estos números?</h2><p class="muted">Lee el scorecard y te recomienda qué hacer. Toca una pregunta.</p></div></div>
-    <div class="coach-chips decision-chips">${DECISION_QUESTIONS.map(([id, text]) => `<button class="chip${asked === id ? " active" : ""}" data-action="decision-ask" data-view="${id}">${text}</button>`).join("")}</div>
-    ${asked ? `<div class="decision-answer" data-key="decision:${asked}"><p class="decision-q">${escapeHtml(title)}</p><div class="coach-md">${answer}</div></div>` : ""}
+// Free text in rules mode goes to the closest prepared question.
+function advisorRoute(text) {
+  const t = text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  if (/churn|cancel|perder|se va|se van|retener|retencion|riesgo de|abandono|machine|modelo/.test(t)) return "churn";
+  if (/riesgo|peligro|preocup|caja|concentr/.test(t)) return "risk";
+  if (/bien|fuerte|logro|meta cumpl/.test(t)) return "good";
+  if (/mapa|hipotesis|causa|estrateg/.test(t)) return "map";
+  if (/plan|90|trimestre|proxim|semana/.test(t)) return "plan";
+  return "first";
+}
+
+function renderAdvisor(data, churn) {
+  const chat = state.admin.advisor;
+  const ai = state.coachMode === "ai";
+  const bubbles = chat.messages.map((m, i) => m.role === "user"
+    ? `<div class="advisor-msg is-user" data-key="adv:${i}"><p>${escapeHtml(m.content)}</p></div>`
+    : `<div class="advisor-msg" data-key="adv:${i}"><div class="coach-md">${m.html ?? coachMarkdown(m.content)}</div></div>`).join("");
+  return `<section class="card decision-bot" data-key="decision-bot"><p class="section-label">ASESOR DE SETTA · ${ai ? "IA GENERATIVA + MACHINE LEARNING" : "MACHINE LEARNING + REGLAS, CON TUS DATOS"}</p>
+    <div class="decision-head"><span class="coach-avatar">${icon("sparkles")}</span><div><h2>¿Qué decido con estos números?</h2><p class="muted">Lee el Balanced Scorecard, el churn y el modelo de machine learning, y te dice qué hacer. Toca una pregunta o escribe la tuya.</p></div></div>
+    <div class="coach-chips decision-chips">${DECISION_QUESTIONS.map(([id, text]) => `<button class="chip" data-action="advisor-ask" data-view="${id}" ${chat.sending ? "disabled" : ""}>${text}</button>`).join("")}</div>
+    ${bubbles ? `<div class="advisor-log">${bubbles}${chat.sending ? '<div class="advisor-msg"><span class="coach-dots" aria-label="Pensando"><i></i><i></i><i></i></span></div>' : ""}</div>` : ""}
+    ${chat.error ? `<div class="notice warning">${escapeHtml(chat.error)}</div>` : ""}
+    <form id="advisor-form" class="coach-form" novalidate><textarea data-advisor-draft rows="2" maxlength="1500" placeholder="Ej.: ¿qué hago para no perder gimnasios este trimestre?" aria-label="Tu pregunta">${escapeHtml(chat.draft)}</textarea><button class="btn" type="submit" ${chat.sending ? "disabled" : ""}>Preguntar</button></form>
+    ${chat.messages.length ? `<button class="inline-link" data-action="advisor-clear">Empezar de nuevo</button>` : ""}
   </section>`;
+}
+
+async function askAdvisor(text, id = null) {
+  const chat = state.admin.advisor;
+  const question = String(text ?? chat.draft).trim();
+  if (!question || chat.sending) return;
+  chat.messages.push({ role: "user", content: question });
+  chat.draft = "";
+  chat.error = null;
+  const overview = state.admin.overview.data;
+  const churn = state.admin.churn.data;
+  if (state.coachMode !== "ai") {
+    chat.messages.push({ role: "assistant", content: "", html: overview ? decisionAnswer(overview, id || advisorRoute(question), churn) : "<p>Cargando los datos…</p>" });
+    render();
+    return;
+  }
+  chat.sending = true;
+  render();
+  try {
+    const reply = await api("/api/admin/advisor", { method: "POST", body: JSON.stringify({ messages: chat.messages.slice(-12).map(({ role, content }) => ({ role, content: content || "(respuesta con reglas)" })) }) });
+    chat.messages.push({ role: "assistant", content: reply.reply });
+  } catch (error) {
+    // Without AI (no key, limit or error) the rules still answer.
+    chat.messages.push({ role: "assistant", content: "", html: overview ? decisionAnswer(overview, id || advisorRoute(question), churn) : "" });
+    chat.error = `La IA no respondió (${error.message}); te contesto con las reglas.`;
+  }
+  chat.sending = false;
+  render();
+}
+
+// Each variable in plain words: what happens to churn when the variable is high.
+function churnImportanceText(w) {
+  const up = w.highRate !== null && w.lowRate !== null && w.highRate > w.lowRate;
+  const plain = {
+    recency: up ? "Mientras más días pasan sin entrenar, más riesgo" : "Los días sin entrenar no suben el riesgo",
+    sessions: up ? "Más sesiones en el mes, más riesgo" : "Más sesiones en el mes, menos riesgo",
+    weeks: up ? "Entrenar en más semanas del mes sube el riesgo" : "Entrenar todas las semanas del mes baja el riesgo",
+    previous: up ? "Haber entrenado mucho el mes anterior sube el riesgo si ahora baja" : "Haber entrenado el mes anterior baja el riesgo",
+    trend: up ? "Subir de sesiones frente al mes anterior sube el riesgo" : "Bajar de sesiones frente al mes anterior sube el riesgo",
+    tenure: up ? "Llevar más meses como socio sube el riesgo" : "Llevar más meses como socio baja el riesgo",
+    newcomer: up ? "El primer mes en el gimnasio sube el riesgo" : "El primer mes en el gimnasio baja el riesgo",
+    routine: up ? "Tener rutina del entrenador sube el riesgo" : "Tener rutina del entrenador baja el riesgo",
+  };
+  return plain[w.id] || w.label;
+}
+
+function decimalsLocal(v, digits) {
+  return new Intl.NumberFormat("es-EC", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+}
+
+function renderChurnSection(churn) {
+  if (!churn) return adminStatus(state.admin.churn, "el churn");
+  const rows = churn.gymChurn.filter((r) => r.rate !== null);
+  const chart = rows.length ? lineChart({
+    id: "setta-churn", label: "Churn de gimnasios por mes", months: rows.map((r) => r.month), height: "sm", format: (v) => percent(v),
+    series: [
+      { label: "Churn del mes (gimnasios que cancelan ÷ los que pagaban)", cls: "s-real", values: rows.map((r) => r.rate) },
+      { label: "Promedio del año", cls: "s-ref", dashed: true, values: rows.map(() => churn.yearRate || 0) },
+    ],
+    note: "Un gimnasio que cancela en un mes con pocos clientes mueve mucho el porcentaje; por eso se mira el promedio del año.",
+  }) : "";
+  const top = `<section class="card gym-stats-card" data-key="churn-top"><p class="section-label">CHURN · GIMNASIOS QUE CANCELAN</p><h2>${churn.lostYear ? `${churn.lostYear} ${churn.lostYear === 1 ? "gimnasio canceló" : "gimnasios cancelaron"} en 12 meses` : "Ningún gimnasio canceló en 12 meses"}</h2>
+    <div class="gym-stats">
+      <div><small>CHURN MENSUAL</small><strong>${percent(churn.yearRate || 0)}</strong><span>promedio de 12 meses</span></div>
+      <div><small>MRR PERDIDO</small><strong>${money(churn.mrrLostYear)}</strong><span>al mes, por las cancelaciones del año</span></div>
+      <div class="${churn.gyms.some((g) => g.risk === "alto") ? "is-risk" : "is-good"}"><small>EN RIESGO HOY</small><strong>${churn.gyms.filter((g) => g.risk !== "bajo").length}</strong><span>gimnasios según el modelo de machine learning</span></div>
+      <div><small>SOCIOS QUE SE IRÍAN</small><strong>${churn.members ? Math.round(churn.members.expectedLeaving) : "—"}</strong><span>${churn.members ? `de ${churn.members.active} activos (${percent(churn.members.predictedRate)}) este mes` : "sin modelo"}</span></div>
+    </div>${chart}</section>`;
+  if (!churn.model) return `${top}<section class="card"><p class="muted">${escapeHtml(churn.note || "")}</p></section>`;
+  const ev = churn.evaluation;
+  const aucTen = ev?.auc ? Math.round(ev.auc * 10) : null;
+  const model = `<section class="card ml-card" data-key="churn-ml"><p class="section-label">MACHINE LEARNING · QUIÉN SE PUEDE IR</p><h2>Un modelo que aprende quién deja de entrenar</h2>
+    <p class="muted">Un gimnasio cancela SETTA cuando sus socios dejan de usarla. El modelo es un <b>Random Forest</b>: ${churn.model.trees} árboles de decisión que votan. Aprendió de <b>${formatNumber(churn.model.trainedOn)}</b> meses de socios, de ${monthLabel(churn.model.from)} a ${monthLabel(churn.model.through)}, quién entrenó un mes y no volvió el siguiente. Mira cuándo entrenó por última vez, cuánto y con qué constancia, y con eso predice el abandono de cada gimnasio cliente.</p>
+    ${ev ? `<div class="gym-stats">
+      <div class="${ev.auc >= 0.7 ? "is-good" : "is-risk"}"><small>¿DISTINGUE BIEN?</small><strong>${aucTen} de 10</strong><span>veces le da más riesgo al socio que se fue que al que se quedó (AUC ${decimalsLocal(ev.auc, 2)}; 5 de 10 sería al azar). Una regresión logística llega a ${decimalsLocal(ev.baselineAuc || 0, 2)}.</span></div>
+      <div><small>PRUEBA CON ${monthLabel(ev.month).toUpperCase()}</small><strong>${ev.recall === null ? "—" : `${Math.round(ev.recall * ev.left)} de ${ev.left}`}</strong><span>socios que se fueron, detectados sin ver ${monthLabel(ev.month)}. ${ev.precision === null ? "" : `De cada 10 alertas, ${Math.round(ev.precision * 10)} fueron ciertas.`}</span></div>
+    </div>` : ""}
+    <h3 class="forecast-sub">Qué mira el modelo</h3>
+    <ol class="plan-steps">${churn.model.importance.slice(0, 4).map((w, i) => `<li><b>${i + 1}</b><div><strong>${escapeHtml(churnImportanceText(w))}</strong><span>${escapeHtml(w.label)} · ${percent(w.importance)} de la decisión del bosque · abandono ${percent(w.highRate || 0)} con valor alto y ${percent(w.lowRate || 0)} con valor bajo</span></div></li>`).join("")}</ol>
+    <h3 class="forecast-sub">Gimnasios clientes, de más a menos riesgo</h3>
+    <div class="money-table churn-table" role="table" aria-label="Riesgo de churn por gimnasio">
+      <div class="money-row money-head" role="row"><span role="columnheader">Gimnasio</span><span role="columnheader">Activos</span><span role="columnheader">Se irían</span><span role="columnheader">Riesgo</span></div>
+      ${churn.gyms.map((g) => `<div class="money-row" role="row"><span role="cell">${escapeHtml(g.name)}${g.reasons.length ? `<small>${escapeHtml(g.reasons[0])}</small>` : ""}</span><span role="cell">${g.active}</span><span role="cell">${g.predictedRate === null ? "—" : percent(g.predictedRate)}</span><span role="cell"><span class="risk-pill is-${g.risk}">${g.risk}</span></span></div>`).join("")}
+    </div>
+    <p class="chart-note">Solo cifras por gimnasio: el dueño de SETTA nunca ve socios ni sesiones. El modelo se vuelve a entrenar cada vez que se abre esta pantalla.</p></section>`;
+  return top + model;
 }
 
 function renderScorecard(data, options = {}) {
@@ -3891,6 +4007,8 @@ function installEvents() {
     const data = element.dataset;
     if (data.coachDraft !== undefined) {
       state.coach.draft = element.value;
+    } else if (data.advisorDraft !== undefined) {
+      state.admin.advisor.draft = element.value;
     } else if (data.gymField) {
       state.gymForm[data.gymField] = element.value;
     } else if (data.brandField) {
@@ -3966,6 +4084,7 @@ function installEvents() {
     if (event.target.id === "profile-form") saveProfile(event);
     if (event.target.id === "gym-join-form") { event.preventDefault(); joinGym(); }
     if (event.target.id === "coach-form") { event.preventDefault(); sendCoach(); }
+    if (event.target.id === "advisor-form") { event.preventDefault(); askAdvisor(); }
     if (event.target.id === "gym-create-form") { event.preventDefault(); createGym(); }
   });
   // Exercise suggestions close when the focus moves to any other field.
@@ -4037,7 +4156,8 @@ function handleAction(element) {
   if (action === "admin-costs-save") saveAdminCosts();
   if (action === "admin-market-save") saveMarket();
   if (action === "admin-churn-view") { state.admin.churnView = element.dataset.view; render(); }
-  if (action === "decision-ask") { state.admin.decisionQuestion = state.admin.decisionQuestion === element.dataset.view ? null : element.dataset.view; render(); }
+  if (action === "advisor-ask") { const q = DECISION_QUESTIONS.find(([id]) => id === element.dataset.view); if (q) askAdvisor(q[1], q[0]); }
+  if (action === "advisor-clear") { state.admin.advisor = { messages: [], draft: "", sending: false, error: null }; render(); }
   if (action === "admin-plan-scenario") { state.admin.planScenario = element.dataset.view; render(); }
   if (action === "admin-forecast-tech") { state.admin.forecastTech = !state.admin.forecastTech; render(); }
   if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }

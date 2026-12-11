@@ -175,6 +175,43 @@ try {
   expect("churn del embudo: con churn + perdidos = sin churn", fsc("base").months.every((r) => near(r.clients + r.lostSoFar, r.withoutChurn)));
   expect("sin historia suficiente no hay prueba hacia atrás", fc.backtest.cut === null && [...fc.comparison, b10].every((m) => m.mape === null));
 
+  // Churn model (Random Forest): admin only, aggregates per gym, never members.
+  expect("un dueño no ve el modelo de churn", (await owner.call("/api/admin/churn")).status === 403);
+  const churn = await admin.call("/api/admin/churn");
+  const cd = churn.data;
+  expect("churn: responde con churn de gimnasios, socios y gimnasios", churn.status === 200 && Array.isArray(cd.gymChurn) && "members" in cd && Array.isArray(cd.gyms), JSON.stringify(Object.keys(cd || {})));
+  expect("churn: el gimnasio cliente aparece solo con cifras", cd.gyms.every((g) => Object.keys(g).every((k) => ["gymId", "name", "active", "expectedLeaving", "predictedRate", "lastRate", "trend", "score", "reasons", "risk"].includes(k))), JSON.stringify(cd.gyms[0]));
+  expect("churn: ningún correo de socio en la respuesta", !JSON.stringify(cd).includes("@example.test"));
+  expect("churn: el riesgo es alto, medio o bajo", cd.gyms.every((g) => ["alto", "medio", "bajo"].includes(g.risk)));
+  expect("churn: sin datos suficientes, el modelo lo dice en vez de inventar", cd.model ? cd.model.kind === "Random Forest" && cd.model.importance.length === 8 : typeof cd.note === "string", JSON.stringify(cd.model || cd.note));
+
+  // Asesor with generative AI: admin only; the request carries the aggregates, not members.
+  const { createServer } = await import("node:http");
+  let seen = null;
+  const sim = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen = JSON.parse(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "msg_sim", type: "message", role: "assistant", model: seen.model, stop_reason: "end_turn",
+        content: [{ type: "text", text: "**Decisión de esta semana:** visita al gimnasio en riesgo." }],
+        usage: { input_tokens: 1000, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }));
+    });
+  });
+  await new Promise((resolve) => sim.listen(8790, "127.0.0.1", resolve));
+  try {
+    expect("un dueño no usa el asesor", (await owner.call("/api/admin/advisor", "POST", { messages: [{ role: "user", content: "¿Qué hago?" }] })).status === 403);
+    expect("asesor: mensaje inválido rechazado", (await admin.call("/api/admin/advisor", "POST", { messages: [{ role: "system", content: "x" }] })).status === 400);
+    const asked = await admin.call("/api/admin/advisor", "POST", { messages: [{ role: "user", content: "¿Qué gimnasio se nos puede ir?" }] });
+    const sent = JSON.stringify(seen || {});
+    expect("asesor: responde con el texto del modelo", asked.status === 200 && asked.data.reply?.includes("Decisión de esta semana"), JSON.stringify(asked.data));
+    expect("asesor: le pasa al modelo el scorecard y el churn", sent.includes("Churn de gimnasios") && sent.includes("Mapa estrat"), sent.slice(-400));
+    expect("asesor: nunca le pasa correos de socios", !sent.includes("@example.test"));
+  } finally {
+    sim.close();
+  }
+
   // A cancellation drops the MRR; churn stays out of SETTA's scorecard.
   await admin.call(`/api/admin/gyms/${gym.id}/contract`, "PUT", { status: "cancelado", declaredUsers: 7000, pilotStart: `${month(-4)}-01`, startDate: `${month(-2)}-01`, endDate: `${month(-1)}-20` });
   const after = (await admin.call("/api/admin/overview")).data;

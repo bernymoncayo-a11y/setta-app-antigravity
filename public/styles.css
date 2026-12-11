@@ -871,3 +871,22 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .decision-q { margin: 0 0 var(--space-2); color: var(--color-accent); font-size: var(--text-caption); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .decision-answer .coach-md li + li { margin-top: var(--space-2); }
 .decision-answer .coach-md small { color: var(--color-text-3); }
+
+/* Asesor de SETTA: conversación */
+.advisor-log { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.advisor-msg { padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.advisor-msg.is-user { justify-self: end; max-width: 85%; background: var(--color-accent-soft); border: 1px solid var(--color-accent-line); }
+.advisor-msg.is-user p { margin: 0; }
+.advisor-msg .coach-md li + li { margin-top: var(--space-2); }
+.advisor-msg .coach-md small { color: var(--color-text-3); }
+.decision-bot .coach-form { margin-top: var(--space-3); }
+.decision-bot .inline-link { margin-top: var(--space-2); }
+
+/* Churn y machine learning */
+.churn-table .money-row { grid-template-columns: 1.8fr .7fr .8fr .8fr; align-items: center; }
+.churn-table .money-row span small { display: block; margin-top: 2px; color: var(--color-text-3); font-size: var(--text-caption); line-height: 1.35; }
+.risk-pill { display: inline-block; padding: 2px 8px; border-radius: var(--radius-full); font-size: var(--text-caption); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.risk-pill.is-alto { background: rgba(235, 41, 61, .16); color: var(--color-danger); }
+.risk-pill.is-medio { background: var(--color-accent-soft); color: var(--color-accent); }
+.risk-pill.is-bajo { background: var(--color-surface-2); color: var(--color-success); }
+.ml-card .gym-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

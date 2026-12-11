@@ -2177,6 +2177,8 @@ async function handleAdmin(request, env, url, user) {
   const path = url.pathname.slice("/api/admin".length);
   if (path === "/overview" && method === "GET") return adminOverview(env);
   if (path === "/forecast" && method === "GET") return adminForecast(env);
+  if (path === "/churn" && method === "GET") return json(await settaChurn(env));
+  if (path === "/advisor" && method === "POST") return adminAdvisor(request, env, user);
   if (path === "/market" && method === "PUT") return saveSettaMarket(request, env, user.id);
   if (path === "/gyms" && method === "GET") return adminGyms(env);
   const gym = path.match(/^\/gyms\/(\d+)(\/contract)?$/);
@@ -2524,6 +2526,392 @@ function monthLabelEs(ym) {
 // A client gym is healthy in a month when its active members are at least 90 %
 // of its average of the 3 months before (or it has active members, if it is new)
 // and one of its coaches assigned routines that month.
+// ---- Churn with machine learning.
+// SETTA loses a gym client when the gym's members stop training with the app, so the model learns member churn
+// (a member active in a month who does not train the next month) from the gyms' own history, and the gyms with
+// the highest predicted churn are the ones at risk of cancelling SETTA. Trained in the Worker
+// on member-months: it needs no outside service. The model is a Random Forest (below); a logistic regression is kept as the baseline it has to beat.
+// The owner of SETTA only gets counts and rates per gym, never members or sessions.
+// RFM of each member-month (recency, frequency and consistency) plus trend, tenure and the coach's routine.
+const CHURN_FEATURES = [
+  { id: "recency", label: "Días desde su última sesión al cerrar el mes" },
+  { id: "sessions", label: "Sesiones en el mes" },
+  { id: "weeks", label: "Semanas del mes en que entrenó" },
+  { id: "previous", label: "Sesiones el mes anterior" },
+  { id: "trend", label: "Cambio frente al mes anterior" },
+  { id: "tenure", label: "Meses como socio" },
+  { id: "newcomer", label: "Primer mes en el gimnasio" },
+  { id: "routine", label: "Tiene rutina del entrenador" },
+];
+// Random Forest: many decision trees, each on a bootstrap sample of member-months and a random subset of the
+// variables at each split; the forest's score is the share of trees that vote "leaves". It is the usual model for
+// customer churn on behavior data: it handles rare churn (class weights), non-linear effects and interactions
+// (few sessions AND long since the last one), and ranks the variables by importance. Splits use 16 quantile bins
+// per variable so it trains in the Worker in well under a second.
+const FOREST = { trees: 60, depth: 7, minLeaf: 20, bins: 16, seed: 20261211 };
+
+function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+function trainForest(rows, labels, options = {}) {
+  const { trees, depth, minLeaf, bins, seed } = { ...FOREST, ...options };
+  const n = rows.length;
+  const k = rows[0].length;
+  const rand = seededRandom(seed);
+  // Quantile cut points per variable, and every value as its bin.
+  const cuts = Array.from({ length: k }, (_, j) => {
+    const sorted = rows.map((r) => r[j]).sort((a, b) => a - b);
+    const out = [];
+    for (let q = 1; q < bins; q += 1) {
+      const v = sorted[Math.floor((q * n) / bins)];
+      if (out[out.length - 1] !== v) out.push(v);
+    }
+    return out;
+  });
+  const binOf = (j, v) => { let b = 0; while (b < cuts[j].length && v > cuts[j][b]) b += 1; return b; };
+  const binned = rows.map((r) => r.map((v, j) => binOf(j, v)));
+  // Balanced class weights: churn is rare, so each churned member-month weighs more.
+  const positives = labels.reduce((s, y) => s + y, 0);
+  const wPos = positives ? n / (2 * positives) : 1;
+  const wNeg = n - positives ? n / (2 * (n - positives)) : 1;
+  const tries = Math.max(1, Math.round(Math.sqrt(k)));
+  const importance = Array(k).fill(0);
+  const gini = (pos, tot) => (tot ? 2 * (pos / tot) * (1 - pos / tot) : 0);
+
+  const grow = (index, level) => {
+    let pos = 0, tot = 0;
+    for (const i of index) { const w = labels[i] ? wPos : wNeg; tot += w; if (labels[i]) pos += w; }
+    const leaf = { p: tot ? pos / tot : 0 };
+    if (level >= depth || index.length < 2 * minLeaf || pos === 0 || pos === tot) return leaf;
+    const features = [];
+    while (features.length < tries) { const j = Math.floor(rand() * k); if (!features.includes(j)) features.push(j); }
+    let best = null;
+    for (const j of features) {
+      const nb = cuts[j].length + 1;
+      const bp = new Float64Array(nb), bt = new Float64Array(nb), bc = new Int32Array(nb);
+      for (const i of index) { const b = binned[i][j]; const w = labels[i] ? wPos : wNeg; bt[b] += w; bc[b] += 1; if (labels[i]) bp[b] += w; }
+      let lp = 0, lt = 0, lc = 0;
+      for (let b = 0; b < nb - 1; b += 1) {
+        lp += bp[b]; lt += bt[b]; lc += bc[b];
+        if (lc < minLeaf || index.length - lc < minLeaf) continue;
+        const gain = gini(pos, tot) - (lt / tot) * gini(lp, lt) - ((tot - lt) / tot) * gini(pos - lp, tot - lt);
+        if (!best || gain > best.gain) best = { gain, j, b };
+      }
+    }
+    if (!best || best.gain <= 0) return leaf;
+    importance[best.j] += best.gain * index.length;
+    const left = [], right = [];
+    for (const i of index) (binned[i][best.j] <= best.b ? left : right).push(i);
+    return { j: best.j, b: best.b, left: grow(left, level + 1), right: grow(right, level + 1) };
+  };
+
+  const forest = [];
+  for (let t = 0; t < trees; t += 1) {
+    const sample = Array.from({ length: n }, () => Math.floor(rand() * n));
+    forest.push(grow(sample, 0));
+  }
+  const total = importance.reduce((s, v) => s + v, 0) || 1;
+  const score = (r) => {
+    const b = r.map((v, j) => binOf(j, v));
+    let sum = 0;
+    for (const tree of forest) { let node = tree; while (node.left) node = b[node.j] <= node.b ? node.left : node.right; sum += node.p; }
+    return sum / forest.length;
+  };
+  return { score, importance: importance.map((v) => v / total) };
+}
+const CHURN_MODEL_MONTHS = 12;
+
+function sigmoid(z) {
+  return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+}
+
+// Batch gradient descent with L2 on standardized features; deterministic, so the same data gives the same model.
+function trainLogistic(rows, labels, { iterations = 400, rate = 0.3, l2 = 0.001 } = {}) {
+  const k = rows[0].length;
+  const mean = Array.from({ length: k }, (_, j) => rows.reduce((s, r) => s + r[j], 0) / rows.length);
+  const sd = Array.from({ length: k }, (_, j) => Math.sqrt(rows.reduce((s, r) => s + (r[j] - mean[j]) ** 2, 0) / rows.length) || 1);
+  const x = rows.map((r) => r.map((v, j) => (v - mean[j]) / sd[j]));
+  const w = Array(k).fill(0);
+  const base = labels.reduce((s, y) => s + y, 0) / labels.length;
+  let b = Math.log(Math.max(1e-6, base) / Math.max(1e-6, 1 - base));
+  for (let it = 0; it < iterations; it += 1) {
+    const gw = Array(k).fill(0);
+    let gb = 0;
+    for (let i = 0; i < x.length; i += 1) {
+      const err = sigmoid(b + x[i].reduce((s, v, j) => s + v * w[j], 0)) - labels[i];
+      gb += err;
+      for (let j = 0; j < k; j += 1) gw[j] += err * x[i][j];
+    }
+    b -= (rate * gb) / x.length;
+    for (let j = 0; j < k; j += 1) w[j] -= rate * (gw[j] / x.length + l2 * w[j]);
+  }
+  return { w, b, mean, sd, predict: (r) => sigmoid(b + r.reduce((s, v, j) => s + ((v - mean[j]) / sd[j]) * w[j], 0)) };
+}
+
+// Area under the ROC curve: the chance that a member who left gets a higher score than one who stayed (0,5 = coin toss).
+function aucOf(scores, labels) {
+  const pos = scores.filter((_, i) => labels[i]);
+  const neg = scores.filter((_, i) => !labels[i]);
+  if (!pos.length || !neg.length) return null;
+  const sorted = scores.map((s, i) => [s, labels[i]]).sort((a, b) => a[0] - b[0]);
+  let rank = 0;
+  let sumPos = 0;
+  for (let i = 0; i < sorted.length;) {
+    let j = i;
+    while (j < sorted.length && sorted[j][0] === sorted[i][0]) j += 1;
+    const avg = (i + j + 1) / 2;
+    for (let t = i; t < j; t += 1) if (sorted[t][1]) sumPos += avg;
+    rank = j;
+    i = j;
+  }
+  return (sumPos - (pos.length * (pos.length + 1)) / 2) / (pos.length * neg.length);
+}
+
+async function settaChurn(env) {
+  const current = gymCalendar().today.slice(0, 7);
+  const reference = monthShift(current, -1);
+  const months = Array.from({ length: CHURN_MODEL_MONTHS + 1 }, (_, i) => monthShift(reference, i - CHURN_MODEL_MONTHS));
+  const db = env.SETTA_DB;
+  const [{ list, series }, sessions, joins, routines, names] = await Promise.all([
+    settaSeries(env, months, { usage: false }),
+    db.prepare(
+      `SELECT gm.gym_id, w.user_id, substr(w.workout_date, 1, 7) AS ym, COUNT(*) AS n,
+         MAX(w.workout_date) AS last, COUNT(DISTINCT (CAST(substr(w.workout_date, 9, 2) AS INTEGER) - 1) / 7) AS weeks
+       FROM workouts w JOIN gym_members gm ON gm.user_id = w.user_id AND gm.role = 'member'
+       WHERE gm.gym_id IN (SELECT gym_id FROM setta_contracts) AND w.workout_date >= ? AND w.workout_date <= ?
+       GROUP BY gm.gym_id, w.user_id, ym`,
+    ).bind(`${months[0]}-01`, monthEnd(reference)).all(),
+    db.prepare("SELECT gym_id, user_id, substr(joined_at, 1, 7) AS ym FROM gym_members WHERE role = 'member' AND gym_id IN (SELECT gym_id FROM setta_contracts)").all(),
+    db.prepare(
+      `SELECT a.user_id, MIN(substr(a.assigned_at, 1, 7)) AS ym FROM gym_routine_assignments a
+       JOIN gym_routines r ON r.id = a.routine_id WHERE r.gym_id IN (SELECT gym_id FROM setta_contracts) GROUP BY a.user_id`,
+    ).all(),
+    db.prepare("SELECT g.id, g.name FROM gyms g JOIN setta_contracts c ON c.gym_id = g.id").all(),
+  ]);
+
+  // Gym churn of SETTA (logo churn): gyms that stopped paying ÷ gyms paying the month before.
+  const gymChurn = series.slice(1).map((row, i) => {
+    const before = series[i].payingGyms;
+    return { month: row.month, paying: row.payingGyms, lost: row.lostGyms, rate: before ? row.lostGyms / before : null, mrrLost: row.lostGyms * SETTA_FEE };
+  });
+  const lastYear = gymChurn.slice(-12);
+  const lostYear = lastYear.reduce((s, r) => s + r.lost, 0);
+  const payingBefore = series.slice(-13, -1).reduce((s, r) => s + r.payingGyms, 0);
+
+  // Member-months.
+  const byMember = new Map();
+  for (const row of sessions.results) {
+    const key = row.user_id;
+    if (!byMember.has(key)) byMember.set(key, { gym: row.gym_id, months: new Map() });
+    byMember.get(key).months.set(row.ym, row.n);
+    byMember.get(key).detail = byMember.get(key).detail || new Map();
+    byMember.get(key).detail.set(row.ym, { last: row.last, weeks: row.weeks });
+  }
+  const joined = new Map(joins.results.map((row) => [row.user_id, row.ym]));
+  const routineFrom = new Map(routines.results.map((row) => [row.user_id, row.ym]));
+  const features = (id, m, ym) => {
+    const n = m.months.get(ym) || 0;
+    const prev = m.months.get(monthShift(ym, -1)) || 0;
+    const since = joined.get(id);
+    const tenure = since ? Math.max(0, monthsBetween(since, ym)) : 0;
+    const routine = routineFrom.has(id) && routineFrom.get(id) <= ym ? 1 : 0;
+    const d = m.detail?.get(ym);
+    const recency = d ? Math.round((Date.parse(`${monthEnd(ym)}T00:00:00Z`) - Date.parse(`${d.last}T00:00:00Z`)) / 86400000) : 31;
+    return [recency, n, d ? d.weeks : 0, prev, Math.max(-1, Math.min(2, (n - prev) / Math.max(1, prev))), Math.min(12, tenure), tenure === 0 ? 1 : 0, routine];
+  };
+  const samples = [];
+  for (const [id, m] of byMember) {
+    for (const ym of months.slice(0, -1)) {
+      if (!(m.months.get(ym) > 0)) continue;
+      const next = monthShift(ym, 1);
+      samples.push({ ym, gym: m.gym, x: features(id, m, ym), y: m.months.get(next) > 0 ? 0 : 1 });
+    }
+  }
+  const lastLabeled = monthShift(reference, -1);
+  const train = samples.filter((s) => s.ym < lastLabeled);
+  const test = samples.filter((s) => s.ym === lastLabeled);
+  const enough = train.length >= 50 && train.some((s) => s.y) && train.some((s) => !s.y);
+  let model = null;
+  let evaluation = null;
+  let gyms = [];
+  let members = null;
+  if (enough) {
+    const heldForest = trainForest(train.map((s) => s.x), train.map((s) => s.y));
+    const heldLogistic = trainLogistic(train.map((s) => s.x), train.map((s) => s.y));
+    const labels = test.map((s) => s.y);
+    const scores = test.map((s) => heldForest.score(s.x));
+    const baseScores = test.map((s) => heldLogistic.predict(s.x));
+    const actualRate = labels.length ? labels.reduce((s, y) => s + y, 0) / labels.length : null;
+    // The forest's score ranks risk (class weights inflate it), so the expected share is calibrated to the base rate:
+    // members flagged = those above the score that flags as many as the base rate predicts.
+    const trainRate = train.reduce((s, x) => s + x.y, 0) / train.length;
+    const flagged = (list, rate) => { const sorted = [...list].sort((a, b) => b - a); return sorted[Math.max(0, Math.round(sorted.length * rate) - 1)] ?? 1; };
+    const threshold = flagged(train.map((s) => heldForest.score(s.x)), trainRate);
+    const caught = test.filter((s, i) => s.y && scores[i] >= threshold).length;
+    const alerts = scores.filter((p) => p >= threshold).length;
+    evaluation = {
+      month: monthShift(lastLabeled, 1), cases: test.length, auc: aucOf(scores, labels), baselineAuc: aucOf(baseScores, labels),
+      recall: labels.some(Boolean) ? caught / labels.filter(Boolean).length : null, precision: alerts ? caught / alerts : null,
+      predictedRate: alerts / Math.max(1, test.length), actualRate, left: labels.filter(Boolean).length,
+    };
+    // The final forest learns from every labeled month and scores the members active in the reference month.
+    const forest = trainForest(samples.map((s) => s.x), samples.map((s) => s.y));
+    const allRate = samples.reduce((s, x) => s + x.y, 0) / samples.length;
+    // Calibration by deciles of the score: the probability of a member is the churn observed among member-months
+    // with a similar score (the class weights make the raw score a ranking, not a probability).
+    const scored = samples.map((x) => [forest.score(x.x), x.y]).sort((a, b) => a[0] - b[0]);
+    const deciles = Array.from({ length: 10 }, (_, d) => {
+      const part = scored.slice(Math.floor((d * scored.length) / 10), Math.floor(((d + 1) * scored.length) / 10));
+      return { upTo: part.at(-1)?.[0] ?? 1, rate: part.length ? part.reduce((t, r) => t + r[1], 0) / part.length : allRate };
+    });
+    const final = { predict: (x) => { const v = forest.score(x); return (deciles.find((d) => v <= d.upTo) || deciles.at(-1)).rate; } };
+    model = {
+      kind: "Random Forest", trees: FOREST.trees, depth: FOREST.depth, trainedOn: samples.length, from: months[0], through: lastLabeled,
+      baseRate: allRate, baseline: "Regresión logística",
+      // Direction in plain words: churn among member-months above vs at or below the variable's median.
+      importance: CHURN_FEATURES.map((f, j) => {
+        const values = samples.map((x) => x.x[j]).sort((a, b) => a - b);
+        const median = values[Math.floor(values.length / 2)];
+        const high = samples.filter((x) => x.x[j] > median);
+        const low = samples.filter((x) => x.x[j] <= median);
+        const rate = (list) => (list.length ? list.reduce((t, x) => t + x.y, 0) / list.length : null);
+        return { ...f, importance: forest.importance[j], highRate: rate(high), lowRate: rate(low) };
+      }).sort((a, b) => b.importance - a.importance),
+    };
+    const name = new Map(names.results.map((row) => [row.id, row.name]));
+    const perGym = new Map();
+    for (const [id, m] of byMember) {
+      if (!(m.months.get(reference) > 0)) continue;
+      const p = final.predict(features(id, m, reference));
+      const g = perGym.get(m.gym) || { active: 0, expected: 0 };
+      g.active += 1;
+      g.expected += p;
+      perGym.set(m.gym, g);
+    }
+    const lastRate = (gymId) => {
+      const rows = samples.filter((s) => s.gym === gymId && s.ym === lastLabeled);
+      return rows.length ? rows.reduce((s, r) => s + r.y, 0) / rows.length : null;
+    };
+    const payingNow = list.filter((c) => payingIn(c, reference) && !(c.end_date && c.end_date <= monthEnd(reference)));
+    const total = [...perGym.values()].reduce((s, g) => ({ active: s.active + g.active, expected: s.expected + g.expected }), { active: 0, expected: 0 });
+    const portfolio = total.active ? total.expected / total.active : 0;
+    members = { active: total.active, expectedLeaving: total.expected, predictedRate: portfolio, month: current };
+    gyms = payingNow.map((c) => {
+      const g = perGym.get(c.gym_id) || { active: 0, expected: 0 };
+      const rate = g.active ? g.expected / g.active : null;
+      const before = monthShift(reference, -1);
+      const activeBefore = [...byMember.values()].filter((m) => m.gym === c.gym_id && m.months.get(before) > 0).length;
+      const trend = activeBefore ? g.active / activeBefore - 1 : null;
+      const reasons = [];
+      if (rate !== null && rate > portfolio * 1.15) reasons.push(`el modelo espera que se vaya el ${(rate * 100).toFixed(1).replace(".", ",")} % de sus socios activos, más que el promedio (${(portfolio * 100).toFixed(1).replace(".", ",")} %)`);
+      if (trend !== null && trend < -0.1) reasons.push(`sus socios activos bajaron ${Math.round(-trend * 100)} % frente al mes anterior`);
+      if (!g.active) reasons.push("ningún socio entrenó el último mes");
+      const score = (rate ?? 1) + (trend !== null && trend < 0 ? -trend / 2 : 0);
+      return { gymId: c.gym_id, name: name.get(c.gym_id) || `Gimnasio ${c.gym_id}`, active: g.active, expectedLeaving: g.expected, predictedRate: rate, lastRate: lastRate(c.gym_id), trend, score, reasons };
+    }).sort((a, b) => b.score - a.score);
+    const scores2 = gyms.map((g) => g.score).filter(Number.isFinite);
+    const riskCut = scores2.length ? [...scores2].sort((a, b) => a - b)[Math.floor(scores2.length * 0.75)] : Infinity;
+    gyms = gyms.map((g) => ({ ...g, risk: g.reasons.length >= 2 || (g.reasons.length && g.score >= riskCut) ? "alto" : g.reasons.length ? "medio" : "bajo" }));
+  }
+  return {
+    today: gymCalendar().today, referenceMonth: reference,
+    gymChurn: gymChurn.slice(-12), yearRate: payingBefore ? lostYear / payingBefore : null, lostYear, mrrLostYear: lostYear * SETTA_FEE,
+    payingNow: series.at(-1)?.payingGyms ?? 0, model, evaluation, members, gyms,
+    note: enough ? null : "Faltan datos: el modelo necesita al menos 50 meses-socio con y sin abandono.",
+  };
+}
+
+// ---- Advisor of the owner of SETTA: generative AI over the scorecard, the churn model and the forecast.
+// It only receives SETTA's own aggregates (gyms, money, rates); never a member, a session or a note.
+const ADVISOR_SYSTEM = `Eres el Asesor de SETTA, el consejero de negocios del dueño de SETTA. SETTA vende una app de entrenamiento con marca propia a gimnasios independientes del Ecuador: cobra una licencia única y un fee mensual de US$ 300 por gimnasio.
+
+Tu trabajo es ayudar al dueño a decidir. Usas solo los datos que te llegan: el Balanced Scorecard (Kaplan y Norton) con su mapa estratégico, el churn de gimnasios, un modelo de machine learning (regresión logística) que predice qué socios dejan de entrenar y qué gimnasios están en riesgo, y la proyección de 12 meses.
+
+Cómo respondes:
+- En español, con tuteo, directo, como un consejero de directorio que conoce los números. Cita cifras exactas de los datos; no inventes ninguna.
+- Empieza con la recomendación en una frase. Luego 3 a 5 viñetas con el porqué (cifra, indicador, objetivo del mapa estratégico que mueve) y termina con "**Decisión de esta semana:**" y una acción concreta con responsable y fecha.
+- Prioriza por causa: un impulsor bajo meta que mueve un resultado también bajo meta va primero. El churn y la retención de gimnasios pesan más que ganar nuevos, porque cada gimnasio que se va resta US$ 300 al mes.
+- Cuando uses el modelo de machine learning (un Random Forest), di qué tan confiable es (AUC, cuántos de los que se fueron detecta) y qué variables pesan más, en palabras simples.
+- Si te preguntan algo que los datos no responden, dilo y di qué habría que medir.
+- Máximo unas 14 líneas salvo que pida un plan completo. Para leer en el teléfono.`;
+
+function pct(v) {
+  return v === null || v === undefined ? "sin dato" : `${(v * 100).toFixed(1)} %`;
+}
+
+async function advisorContext(env) {
+  const [overview, churn, forecast] = await Promise.all([
+    adminOverview(env).then((r) => r.json()),
+    settaChurn(env),
+    adminForecast(env).then((r) => r.json()),
+  ]);
+  const lines = [];
+  lines.push(`Mes de referencia (último completo): ${overview.referenceMonth}. Hoy: ${overview.today}.`);
+  lines.push(`Estrategia: ${overview.strategy}`);
+  const t = overview.totals;
+  lines.push(`Hoy: ${t.payingGyms} gimnasios pagando, ${t.pilotGyms} en piloto, MRR US$ ${t.mrr}. Últimos 12 meses: ingresos US$ ${t.year?.revenue}, costos US$ ${t.year?.costs}, resultado US$ ${t.year?.result}.`);
+  lines.push("Mapa estratégico: " + overview.objectives.map((o) => `${o.id} ${o.name}${o.drives.length ? ` → ${o.drives.join(", ")}` : ""}`).join("; ") + ".");
+  lines.push("Balanced Scorecard:");
+  for (const k of overview.kpis) {
+    const show = (v) => (v === null || v === undefined ? "sin dato" : k.unit === "pct" ? pct(v) : k.unit === "usd" ? `US$ ${Math.round(v)}` : k.unit === "months" ? `${v.toFixed(1)} meses` : String(Math.round(v * 100) / 100));
+    lines.push(`- [${k.perspective} · ${k.objective} · ${k.kind}] ${k.name}: ${show(k.value)} (meta ${k.better === "lower" ? "≤" : "≥"} ${show(k.target)}) → ${k.met === null ? "sin datos" : k.met ? "en meta" : "BAJO META"}. Iniciativa si baja: ${k.decision}`);
+  }
+  lines.push(`Churn de gimnasios: ${churn.lostYear} cancelaciones en 12 meses, churn promedio ${pct(churn.yearRate)} al mes, US$ ${churn.mrrLostYear} de MRR perdido.`);
+  lines.push("Churn por mes: " + churn.gymChurn.map((r) => `${r.month} ${r.lost}/${r.paying}`).join(", ") + ".");
+  if (churn.model) {
+    lines.push(`Modelo de machine learning: ${churn.model.kind} de ${churn.model.trees} árboles, entrenado con ${churn.model.trainedOn} meses-socio (${churn.model.from} a ${churn.model.through}); abandono base ${pct(churn.model.baseRate)}.`);
+    if (churn.evaluation) lines.push(`Prueba en ${churn.evaluation.month} (sin ver ese mes): AUC ${churn.evaluation.auc?.toFixed(2)} frente a ${churn.evaluation.baselineAuc?.toFixed(2)} de una regresión logística; detecta ${pct(churn.evaluation.recall)} de los que se fueron y acierta ${pct(churn.evaluation.precision)} de sus alertas; abandono real ${pct(churn.evaluation.actualRate)}.`);
+    lines.push("Importancia de cada variable en el bosque (y abandono con valor alto vs bajo): " + churn.model.importance.map((w) => `${w.label} ${pct(w.importance)} (alto ${pct(w.highRate)}, bajo ${pct(w.lowRate)})`).join("; ") + ".");
+    lines.push(`Este mes: ${churn.members.active} socios activos, el modelo espera que ${Math.round(churn.members.expectedLeaving)} dejen de entrenar (${pct(churn.members.predictedRate)}).`);
+    lines.push("Gimnasios por riesgo: " + churn.gyms.map((g) => `${g.name} riesgo ${g.risk} (abandono esperado ${pct(g.predictedRate)}, socios activos ${g.active}, cambio ${pct(g.trend)}${g.reasons.length ? `; ${g.reasons.join("; ")}` : ""})`).join(" | ") + ".");
+  }
+  const base = (forecast.funnelScenarios || []).find((s) => s.scenario === "base");
+  if (base) lines.push(`Proyección a 12 meses (embudo, escenario base): MRR US$ ${Math.round(base.endMrr)} con ${base.endClients.toFixed(1)} gimnasios; ventas del año US$ ${Math.round(base.sales)}; meta de ventas US$ ${Math.round(forecast.goal.target)} (${base.meetsGoal ? "cumple" : "no cumple"}); el churn se llevaría ${base.lostGyms.toFixed(1)} gimnasios.`);
+  return lines.join("\n");
+}
+
+async function adminAdvisor(request, env, user) {
+  const parsed = coachMessages(await readJson(request));
+  if (parsed.error) return json({ error: parsed.error }, 400);
+  if (!coachConfigured(env)) return json({ error: "El asesor con IA necesita la clave de Anthropic.", mode: "rules" }, 409);
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = await env.SETTA_DB.prepare("SELECT messages FROM coach_usage WHERE user_id = ? AND day = ?").bind(user.id, day).first();
+  if ((usage?.messages ?? 0) >= COACH_DAILY_MESSAGES) return json({ error: `Llegaste a las ${COACH_DAILY_MESSAGES} preguntas de hoy.` }, 429);
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, baseURL: env.ANTHROPIC_BASE_URL || undefined, maxRetries: 1, timeout: 60_000 });
+  const context = await advisorContext(env);
+  let response;
+  try {
+    response = await client.beta.messages.create({
+      model: COACH_MODEL,
+      max_tokens: 4000,
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      system: [
+        { type: "text", text: ADVISOR_SYSTEM, cache_control: { type: "ephemeral" } },
+        { type: "text", text: `Datos de SETTA:\n${context}` },
+      ],
+      messages: parsed.messages,
+    });
+  } catch (error) {
+    console.error("advisor error", error?.status || error?.name);
+    return json({ error: "El asesor no pudo responder ahora. Prueba de nuevo." }, 502);
+  }
+  await env.SETTA_DB.prepare(
+    `INSERT INTO coach_usage (user_id, day, messages, input_tokens, output_tokens) VALUES (?1, ?2, 1, ?3, ?4)
+     ON CONFLICT(user_id, day) DO UPDATE SET messages = messages + 1,
+       input_tokens = input_tokens + excluded.input_tokens, output_tokens = output_tokens + excluded.output_tokens`,
+  ).bind(user.id, day, (response.usage?.input_tokens ?? 0) + (response.usage?.cache_read_input_tokens ?? 0) + (response.usage?.cache_creation_input_tokens ?? 0), response.usage?.output_tokens ?? 0).run();
+  if (response.stop_reason === "refusal") return json({ reply: "No puedo ayudarte con eso. Pregúntame por los números de SETTA." });
+  const reply = response.content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+  return json({ reply: reply || "No tengo una respuesta para eso con estos datos.", remaining: COACH_DAILY_MESSAGES - (usage?.messages ?? 0) - 1 });
+}
+
 async function settaGymHealth(env, list, reference) {
   const paying = list.filter((c) => payingIn(c, reference));
   if (!paying.length) return { share: null, atRisk: [] };
