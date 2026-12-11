@@ -180,9 +180,14 @@ try {
   const churn = await admin.call("/api/admin/churn");
   const cd = churn.data;
   expect("churn: responde con churn de gimnasios, socios y gimnasios", churn.status === 200 && Array.isArray(cd.gymChurn) && "members" in cd && Array.isArray(cd.gyms), JSON.stringify(Object.keys(cd || {})));
-  expect("churn: el gimnasio cliente aparece solo con cifras", cd.gyms.every((g) => Object.keys(g).every((k) => ["gymId", "name", "active", "expectedLeaving", "predictedRate", "lastRate", "trend", "score", "reasons", "risk"].includes(k))), JSON.stringify(cd.gyms[0]));
+  expect("churn: el gimnasio cliente aparece solo con cifras", cd.gyms.every((g) => Object.keys(g).every((k) => ["gymId", "name", "active", "expectedLeaving", "predictedRate", "lastRate", "trend", "score", "reasons", "risk", "criteria"].includes(k))), JSON.stringify(cd.gyms[0]));
   expect("churn: ningún correo de socio en la respuesta", !JSON.stringify(cd).includes("@example.test"));
   expect("churn: el riesgo es alto, medio o bajo", cd.gyms.every((g) => ["alto", "medio", "bajo"].includes(g.risk)));
+  expect("churn: 4 criterios explícitos con su regla", cd.criteria?.length === 4 && cd.criteria.every((c) => c.label && c.rule), JSON.stringify(cd.criteria));
+  expect("churn: alto = pago atrasado o 2 criterios; medio = 1; bajo = 0", cd.gyms.every((g) => {
+    const met = g.criteria.filter((c) => c.met);
+    return g.risk === (met.some((c) => c.id === "payment") || met.length >= 2 ? "alto" : met.length ? "medio" : "bajo");
+  }));
   expect("churn: sin datos suficientes, el modelo lo dice en vez de inventar", cd.model ? cd.model.kind === "Random Forest" && cd.model.importance.length === 8 : typeof cd.note === "string", JSON.stringify(cd.model || cd.note));
 
   // Asesor with generative AI: admin only; the request carries the aggregates, not members.
