@@ -1875,11 +1875,12 @@ async function memberSignals(env, userId) {
   if (!(member.months.get(reference) > 0)) return { month: reference, trained: false, baseRate: model.baseRate, auc: model.auc };
   const x = churnFeatures(member, reference, since?.ym, routine?.ym);
   const probability = model.predict(x);
-  const drivers = model.importance.filter((w) => {
-    const v = x[w.index];
-    return w.highRate > w.lowRate ? v > w.median : v <= w.median;
-  }).slice(0, 3).map((w) => ({ id: w.id, label: w.label, value: x[w.index] }));
-  return { month: reference, trained: true, probability, baseRate: model.baseRate, auc: model.auc, drivers, sessions: x[1], weeks: x[2], recency: x[0] };
+  // Only variables that clearly separate who leaves (30 % more churn on one side of the median), in order of importance.
+  const clear = model.importance.filter((w) => w.highRate !== null && w.lowRate !== null && Math.max(w.highRate, w.lowRate) >= 1.3 * Math.min(w.highRate, w.lowRate));
+  const risky = (w) => (w.highRate > w.lowRate ? x[w.index] > w.median : x[w.index] <= w.median);
+  const pick = (list) => list.slice(0, 3).map((w) => ({ id: w.id, label: w.label, value: x[w.index] }));
+  return { month: reference, trained: true, probability, baseRate: model.baseRate, auc: model.auc,
+    drivers: pick(clear.filter(risky)), protectors: pick(clear.filter((w) => !risky(w))), sessions: x[1], weeks: x[2], recency: x[0] };
 }
 
 // Least squares of y over x: slope, intercept and R².
@@ -1973,18 +1974,28 @@ function coachRules(data, question, today) {
   };
   const DRIVER_TEXT = {
     recency: (v) => `terminaste el mes con ${v} días sin entrenar`, sessions: (v) => `entrenaste ${v} ${v === 1 ? "vez" : "veces"} ese mes`,
-    weeks: (v) => `entrenaste solo en ${v} de las semanas del mes`, previous: (v) => `el mes anterior hiciste ${v} sesiones`,
+    weeks: (v) => `entrenaste solo en ${v} de las semanas del mes`, previous: (v) => `venías de un mes de ${v} sesiones y bajar de ese ritmo es señal de abandono`,
     trend: () => "bajaste sesiones frente al mes anterior", tenure: (v) => `llevas ${v} ${v === 1 ? "mes" : "meses"} entrenando`,
     newcomer: () => "es tu primer mes", routine: () => "no tienes rutina de un entrenador",
+  };
+  const SAFE_TEXT = {
+    recency: (v) => `terminaste el mes con solo ${v} ${v === 1 ? "día" : "días"} sin entrenar`, sessions: (v) => `entrenaste ${v} veces ese mes`,
+    weeks: (v) => `entrenaste en ${v} semanas del mes`, previous: (v) => `el mes anterior también entrenaste (${v} sesiones)`,
+    trend: () => "mantuviste o subiste tus sesiones", tenure: (v) => `llevas ${v} ${v === 1 ? "mes" : "meses"} con el hábito`,
+    newcomer: () => "ya pasaste el primer mes, el más difícil", routine: () => "tienes rutina de tu entrenador",
   };
   const riskText = () => {
     const ml = data.ml;
     if (!ml) return "";
     if (!ml.trained) return `\n\n**Machine learning:** el mes pasado no registraste sesiones; para el modelo de abandono eso ya es la señal más fuerte. Volver esta semana es lo que más baja tu riesgo.`;
     const p = ml.probability;
-    const level = p >= ml.baseRate * 1.5 ? "más alto que el promedio" : p <= ml.baseRate * 0.67 ? "más bajo que el promedio" : "parecido al promedio";
-    const why = ml.drivers.length ? ` Lo que más lo sube: ${ml.drivers.map((d) => DRIVER_TEXT[d.id]?.(d.value) || d.label.toLowerCase()).join("; ")}.` : "";
-    return `\n\n**Machine learning (Random Forest con el hábito de los socios de SETTA):** tu probabilidad de dejar de entrenar este mes es ${(p * 100).toFixed(0)} %, ${level} (${(ml.baseRate * 100).toFixed(0)} %).${why}`;
+    const high = p >= ml.baseRate * 1.5;
+    const level = high ? "más alta que el promedio" : p <= ml.baseRate * 0.67 ? "más baja que el promedio" : "parecida al promedio";
+    const shown = p < 0.01 ? "menos de 1 %" : `${(p * 100).toFixed(0)} %`;
+    const list = p > ml.baseRate * 0.67 ? ml.drivers : ml.protectors;
+    const texts = list.map((d) => (p > ml.baseRate * 0.67 ? DRIVER_TEXT : SAFE_TEXT)[d.id]?.(d.value)).filter(Boolean);
+    const why = texts.length ? ` ${p > ml.baseRate * 0.67 ? "Lo que más lo sube" : "Lo que te protege"}: ${texts.join("; ")}.` : "";
+    return `\n\n**Machine learning (Random Forest con el hábito de los socios de SETTA):** tu probabilidad de dejar de entrenar este mes es ${shown}, ${level} (${(ml.baseRate * 100).toFixed(0)} %).${why}`;
   };
   const matchKeys = COACH_KEYWORDS.filter(([word]) => q.includes(word)).map(([, key]) => key);
   const matched = list.filter((e) => matchKeys.some((k) => coachNorm(e.name).includes(k === "jalon" ? "jalon" : k === "hip" ? "hip" : k)));
