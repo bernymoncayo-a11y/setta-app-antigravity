@@ -1979,8 +1979,8 @@ function coachRules(data, question, today) {
     newcomer: () => "es tu primer mes", routine: () => "no tienes rutina de un entrenador",
   };
   const SAFE_TEXT = {
-    recency: (v) => `terminaste el mes con solo ${v} ${v === 1 ? "día" : "días"} sin entrenar`, sessions: (v) => `entrenaste ${v} veces ese mes`,
-    weeks: (v) => `entrenaste en ${v} semanas del mes`, previous: (v) => `el mes anterior también entrenaste (${v} sesiones)`,
+    recency: (v) => (v === 0 ? "entrenaste hasta el último día del mes" : `terminaste el mes con solo ${v} ${v === 1 ? "día" : "días"} sin entrenar`), sessions: (v) => `entrenaste ${v} veces ese mes`,
+    weeks: (v) => (v >= 4 ? "entrenaste todas las semanas del mes" : `entrenaste en ${v} semanas del mes`), previous: (v) => `el mes anterior también entrenaste (${v} sesiones)`,
     trend: () => "mantuviste o subiste tus sesiones", tenure: (v) => `llevas ${v} ${v === 1 ? "mes" : "meses"} con el hábito`,
     newcomer: () => "ya pasaste el primer mes, el más difícil", routine: () => "tienes rutina de tu entrenador",
   };
