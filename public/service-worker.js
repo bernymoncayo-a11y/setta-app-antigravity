@@ -1,4 +1,4 @@
-const CACHE_VERSION = "setta-shell-v35-ml-bots";
+const CACHE_VERSION = "setta-shell-v36-bots-stream";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/exercises.json", "/manifest.webmanifest", "/ventor-mark.png", "/ventor-lockup.png"];
 
 self.addEventListener("install", (event) => {

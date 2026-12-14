@@ -347,6 +347,9 @@ try {
     document.querySelector(".mobile-nav [data-tab=admin-forecast]").click();
     await sleep(1500);
     out.forecastTitle = text(".page-title");
+    out.plan = document.querySelectorAll(".line-chart").length;
+    document.querySelector("[data-action=admin-forecast-tech]")?.click();
+    await sleep(600);
     out.scenarios = [...document.querySelectorAll(".scenario .scenario-tag")].map((node) => node.textContent.trim());
     out.forecastCharts = document.querySelectorAll(".line-chart").length;
     out.formula = Boolean(document.querySelector(".bass-formula"));
@@ -367,9 +370,9 @@ try {
   `));
   await shot("12-administracion");
   expect("el administrador solo ve la administración", JSON.stringify(adminView.tabs) === JSON.stringify(["Resumen", "Proyección", "Gimnasios", "Cobros", "Costos"]) && !adminView.record && !adminView.modal && adminView.chip === "Administración SETTA", JSON.stringify(adminView));
-  expect("el resumen muestra el scorecard de SETTA", adminView.kpis === 8 && adminView.title === "Resumen", adminView.kpis);
+  expect("el resumen muestra el scorecard de SETTA", adminView.kpis === 12 && adminView.title === "Resumen", adminView.kpis);
   expect("el resumen dibuja líneas, no barras", adminView.lines >= 1 && adminView.bars === 0, `${adminView.lines} · ${adminView.bars}`);
-  expect("la proyección muestra Bass con sus tres escenarios en líneas", adminView.forecastTitle === "Proyección" && JSON.stringify(adminView.scenarios) === JSON.stringify(["Conservador", "Base", "Optimista"]) && adminView.forecastCharts >= 3 && adminView.formula && adminView.marketInputs === 6, JSON.stringify([adminView.forecastTitle, adminView.scenarios, adminView.forecastCharts, adminView.formula, adminView.marketInputs]));
+  expect("la proyección muestra el plan y, en el detalle técnico, Bass con sus tres escenarios en líneas", adminView.forecastTitle === "Proyección" && adminView.plan >= 2 && JSON.stringify(adminView.scenarios) === JSON.stringify(["Conservador", "Base", "Optimista"]) && adminView.forecastCharts >= 3 && adminView.formula && adminView.marketInputs === 6, JSON.stringify([adminView.forecastTitle, adminView.scenarios, adminView.forecastCharts, adminView.formula, adminView.marketInputs]));
   expect("el detalle del gimnasio calcula el tramo del contrato", adminView.listed && adminView.detail === "Gimnasio" && /800/.test(adminView.tier || ""), adminView.tier);
 
   const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));

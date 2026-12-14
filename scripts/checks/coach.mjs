@@ -37,10 +37,26 @@ const server = createServer((req, res) => {
     requests.push({ path: req.url, headers: req.headers, body: data });
     const last = data.messages?.at(-1)?.content || "";
     const refusal = /rechaza/.test(last);
+    const text = "Mantén la espalda neutra y **baja controlado**.";
+    if (data.stream) {
+      // The same answer as server-sent events, in three pieces, as the Messages API streams it.
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const send = (type, body) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`);
+      send("message_start", { message: { id: "msg_local", type: "message", role: "assistant", model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 900, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+      if (!refusal) {
+        send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+        for (const piece of ["Mantén la espalda ", "neutra y **baja ", "controlado**."]) send("content_block_delta", { index: 0, delta: { type: "text_delta", text: piece } });
+        send("content_block_stop", { index: 0 });
+      }
+      send("message_delta", { delta: { stop_reason: refusal ? "refusal" : "end_turn", stop_sequence: null }, usage: { output_tokens: 120 } });
+      send("message_stop", {});
+      res.end();
+      return;
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
       id: "msg_local", type: "message", role: "assistant", model: data.model,
-      content: refusal ? [] : [{ type: "thinking", thinking: "", signature: "x" }, { type: "text", text: "Mantén la espalda neutra y **baja controlado**." }],
+      content: refusal ? [] : [{ type: "thinking", thinking: "", signature: "x" }, { type: "text", text }],
       stop_reason: refusal ? "refusal" : "end_turn", stop_details: refusal ? { type: "refusal", category: null } : null,
       usage: { input_tokens: 900, output_tokens: 120, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
     }));
@@ -111,6 +127,20 @@ try {
   const refused = await ana.call("/api/coach/chat", "POST", ask("rechaza esto"));
   expect("una negativa del modelo se explica sin error", refused.status === 200 && /No puedo ayudarte/.test(refused.data.reply), JSON.stringify(refused.data));
 
+  // Streaming: the steps, the text in pieces and the end, one JSON per line.
+  const streamed = await fetch(`${BASE}/api/coach/chat`, { method: "POST", headers: { Cookie: ana.cookie, "Content-Type": "application/json" }, body: JSON.stringify({ ...ask("¿Y la banca?"), stream: true }) });
+  const events = (await streamed.text()).trim().split("\n").map((line) => JSON.parse(line));
+  expect("con stream responde NDJSON", (streamed.headers.get("content-type") || "").includes("ndjson"), streamed.headers.get("content-type"));
+  expect("avisa cada paso antes de escribir", ["context", "model", "thinking"].every((id) => events.some((e) => e.stage === id)), events.filter((e) => e.stage).map((e) => e.stage).join(","));
+  expect("el texto llega en partes y completo", events.filter((e) => e.t).length === 3 && events.filter((e) => e.t).map((e) => e.t).join("") === "Mantén la espalda neutra y **baja controlado**.");
+  expect("termina con lo que queda hoy", events.at(-1).done === true && Number.isInteger(events.at(-1).remaining), JSON.stringify(events.at(-1)));
+  expect("pide el stream a la API", requests.at(-1).body.stream === true);
+  const refusedStream = await fetch(`${BASE}/api/coach/chat`, { method: "POST", headers: { Cookie: ana.cookie, "Content-Type": "application/json" }, body: JSON.stringify({ ...ask("rechaza esto"), stream: true }) });
+  const refusedEvents = (await refusedStream.text()).trim().split("\n").map((line) => JSON.parse(line));
+  expect("una negativa en stream reemplaza el texto", refusedEvents.some((e) => /No puedo ayudarte/.test(e.replace || "")), JSON.stringify(refusedEvents.slice(-2)));
+  const insights = await ana.call("/api/coach/insights");
+  expect("las señales del Coach son del socio", insights.status === 200 && insights.data.consistency?.lastDate === "2026-11-30" && !JSON.stringify(insights.data).includes("Curl secreto"), JSON.stringify(insights.data).slice(0, 200));
+
   const before = requests.length;
   const tooLong = await ana.call("/api/coach/chat", "POST", ask("x".repeat(1501)));
   const empty = await ana.call("/api/coach/chat", "POST", { messages: [] });
@@ -141,21 +171,24 @@ try {
     const page = await context.newPage();
     await page.goto(BASE);
     await page.evaluate(() => localStorage.removeItem("setta-coach-consent"));
-    await page.locator('[data-action="profile"]').first().click();
-    await page.locator('[data-action="coach-open"]').click();
+    await page.locator('.bot-fab').click();
     expect("pide consentimiento antes de enviar datos", await page.locator('[data-key="coach-consent"]').isVisible());
     await page.locator('[data-action="coach-consent"]').click();
-    await page.locator('[data-action="coach-suggest"]').first().waitFor();
-    expect("sugerencias con los datos del socio", (await page.locator('[data-action="coach-suggest"]').allInnerTexts()).some((t) => t.includes("Sentadilla")), (await page.locator('[data-action="coach-suggest"]').allInnerTexts()).join(" | "));
-    await page.locator('[data-action="coach-suggest"]').first().click();
-    await page.locator(".coach-msg.is-assistant:not(.is-typing):not(.is-streaming)").first().waitFor();
-    const bubble = await page.locator(".coach-msg.is-assistant:not(.is-typing) .coach-md").first().innerHTML();
+    await page.locator('.bot-chip[data-action="bot-suggest"]').first().waitFor();
+    expect("sugerencias con los datos del socio", (await page.locator('.bot-chip[data-action="bot-suggest"]').allInnerTexts()).some((t) => t.includes("Sentadilla")), (await page.locator('.bot-chip[data-action="bot-suggest"]').allInnerTexts()).join(" | "));
+    await page.locator('[data-key="ins-ready"]').waitFor();
+    expect("muestra sus señales de machine learning antes de preguntar", await page.locator('.ins-habit').isVisible());
+    await page.locator('.bot-chip[data-action="bot-suggest"]').first().click();
+    await page.locator(".bot-msg.is-assistant .bot-tools").first().waitFor();
+    const bubble = await page.locator(".bot-msg.is-assistant .coach-md").first().innerHTML();
     expect("muestra la respuesta con negritas y sin HTML del modelo", bubble.includes("<strong>baja controlado</strong>"), bubble);
-    await page.locator("[data-coach-draft]").fill("<img src=x onerror=alert(1)>");
-    await page.locator("#coach-form button[type=submit]").click();
-    await page.locator(".coach-msg.is-user").nth(1).waitFor();
-    expect("escapa el texto del socio", (await page.locator(".coach-msg.is-user p").nth(1).innerHTML()).startsWith("&lt;img"));
-    const box = await page.locator(".coach-modal").boundingBox();
+    expect("propone cómo seguir", await page.locator(".bot-follow .bot-chip").count() > 0);
+    await page.locator('[data-bot-draft="coach"]').fill("<img src=x onerror=alert(1)>");
+    await page.locator("#bot-form button[type=submit]").click();
+    await page.locator(".bot-msg.is-user").nth(1).waitFor();
+    expect("escapa el texto del socio", (await page.locator(".bot-msg.is-user p").nth(1).innerHTML()).startsWith("&lt;img"));
+    await page.locator(".bot-msg.is-assistant .bot-tools").nth(1).waitFor();
+    const box = await page.locator(".bot-modal").boundingBox();
     expect("la hoja cabe en un teléfono de 390 px", box && box.width <= 390 && box.y >= 0, JSON.stringify(box));
     if (process.env.SETTA_SCREENSHOTS) await page.screenshot({ path: `${process.env.SETTA_SCREENSHOTS}/coach.png` });
     await browser.close();

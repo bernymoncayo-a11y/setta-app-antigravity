@@ -49,6 +49,8 @@ const iconPaths = {
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>',
   share: '<path d="M12 15V3.5M7.5 8 12 3.5 16.5 8"/><path d="M5 12v7a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-7"/>',
   timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5M18.5 6.5 20 5"/>',
+  "arrow-up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20.5V16h-4.5"/>',
 };
 
@@ -115,7 +117,7 @@ const state = {
   modal: null,
   coachEnabled: false,
   coachMode: "rules",
-  coach: { messages: [], draft: "", sending: false, error: null },
+  coach: { ...freshChat(), insights: null, insightsAt: 0, insightsLoading: false },
   tutorialStep: 0,
   tutorialSnapshot: null,
   profileStep: 0,
@@ -848,6 +850,7 @@ function render() {
     </main>
     <nav class="mobile-nav" data-key="nav" data-style="${navStyle}" aria-label="Navegación principal"><span class="nav-liquid" aria-hidden="true"></span>${navButtons(true)}</nav>
     ${renderRestTimer()}
+    ${renderBotFab()}
     ${renderModal()}
   `);
   const tutorial = state.modal === "tutorial";
@@ -1854,7 +1857,7 @@ const SETTA_COST_LABELS = { nomina: "Nómina (tu sueldo con IESS y beneficios)",
 const SETTA_COST_REFERENCE = { nomina: 1894.92, infraestructura: 26, marketing: 300 };
 
 function emptyAdmin() {
-  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with", planScenario: "base", forecastTech: false, churn: emptyPanel(), advisor: { messages: [], draft: "", sending: false, error: null } };
+  return { overview: emptyPanel(), forecast: emptyPanel(), gyms: emptyPanel(), charges: emptyPanel(), gym: emptyPanel(), gymId: null, contract: null, costs: null, chargeMonth: null, market: null, churnView: "with", planScenario: "base", forecastTech: false, churn: emptyPanel(), advisor: freshChat() };
 }
 
 // ---------------------------------------------------------------- line charts
@@ -2690,14 +2693,14 @@ function decisionAnswer(data, question, churn = null) {
   const mrr = totals.mrr || 0;
   const monthCosts = totals.year ? totals.year.costs / 12 : null;
 
+  const ml = churn && churn.model ? churn : null;
+  const riskyGyms = ml ? ml.gyms.filter((g) => g.risk !== "bajo") : [];
   if (question === "first") {
     if (!ranked.length) return `<p><b>Todo lo medido está en meta.</b> La decisión es no cambiar lo que funciona y subir una meta: la que más sobra es ${show(kpis.filter((k) => k.met).sort((a, b) => (gap(a) || 0) - (gap(b) || 0))[0])}.</p>${noData.length ? `<p>Antes, mide lo que falta: ${noData.map((k) => escapeHtml(k.name)).join(", ")}.</p>` : ""}`;
     const urgent = riskyGyms.filter((g) => g.risk === "alto");
-    const churnFirst = urgent.length ? `<li><b>Retener a ${urgent.slice(0, 2).map((g) => escapeHtml(g.name)).join(" y ")}</b><br><small>Por qué: cumplen los criterios de riesgo alto de cancelación (pago atrasado o dos criterios o más, con el Random Forest entre ellos). Cada gimnasio que se va resta ${money(300)} al mes y baja el NRR.</small></li>` : "";
+    const churnFirst = urgent.length ? `<li><b>Retener a ${urgent.slice(0, 2).map((g) => escapeHtml(g.name)).join(" y ")}</b><br><small>Por qué: cumplen los criterios de riesgo alto de cancelación (pago atrasado o dos criterios o más, con el modelo de machine learning entre ellos). Cada gimnasio que se va resta ${money(300)} al mes y baja el NRR.</small></li>` : "";
     return `<p>Ordené lo que está bajo meta: primero lo que causa otros problemas, después lo que está más lejos de su meta.${urgent.length ? " Arriba va el churn, porque perder un cliente cuesta más que ganar uno." : ""}</p><ol>${churnFirst}${ranked.slice(0, 3).map((k) => `<li><b>${escapeHtml(k.decision || "Revisar este indicador")}</b><br><small>Por qué: ${show(k)}, ${percent(Math.abs(gap(k)))} lejos de la meta.${leads(k).length ? ` Mueve ${leads(k).join(", ")}.` : ""}</small></li>`).join("")}</ol>`;
   }
-  const ml = churn && churn.model ? churn : null;
-  const riskyGyms = ml ? ml.gyms.filter((g) => g.risk !== "bajo") : [];
   if (question === "churn") {
     if (!churn) return "<p>Cargando el modelo de churn…</p>";
     const head = `<p>En 12 meses cancelaron <b>${churn.lostYear}</b> ${churn.lostYear === 1 ? "gimnasio" : "gimnasios"} (churn promedio ${percent(churn.yearRate || 0)} al mes, ${money(churn.mrrLostYear)} de MRR perdido).</p>`;
@@ -2710,8 +2713,8 @@ function decisionAnswer(data, question, churn = null) {
       model: "pide a sus entrenadores que contacten a los socios que bajaron de ritmo",
     };
     const first = (g) => (g.criteria || []).find((c) => c.met && c.id === "payment") || (g.criteria || []).find((c) => c.met);
-    if (!riskyGyms.length) return `${head}<p>Revisé los ${ml.gyms.length} gimnasios que pagan con los 4 criterios (uso, abandono previsto por el Random Forest, pago y entrenadores) y ninguno cumple alguno. <b>Decisión:</b> sigue con el seguimiento mensual.</p>`;
-    return `${head}<p>Revisé cada gimnasio que paga con 4 criterios: uso en caída, abandono previsto por el Random Forest, pago atrasado y entrenadores inactivos.</p><ol>${list.map((g) => `<li><b>${escapeHtml(g.name)}</b> · riesgo ${g.risk}<br><small>${escapeHtml(g.reasons.join("; "))}. ${g.active} socios activos.</small>${first(g) ? `<br><small><b>Qué hacer:</b> ${ACTION[first(g).id]}.</small>` : ""}</li>`).join("")}</ol><p><b>Decisión:</b> empieza esta semana por ${escapeHtml(list[0].name)}${first(list[0]) ? `: ${ACTION[first(list[0]).id]}` : ""}. Cada gimnasio que se va son ${money(300)} al mes.</p>`;
+    if (!riskyGyms.length) return `${head}<p>Revisé los ${ml.gyms.length} gimnasios que pagan con los 4 criterios (uso, abandono previsto por el modelo de machine learning, pago y entrenadores) y ninguno cumple alguno. <b>Decisión:</b> sigue con el seguimiento mensual.</p>`;
+    return `${head}<p>Revisé cada gimnasio que paga con 4 criterios: uso en caída, abandono previsto por el modelo de machine learning, pago atrasado y entrenadores inactivos.</p><ol>${list.map((g) => `<li><b>${escapeHtml(g.name)}</b> · riesgo ${g.risk}<br><small>${escapeHtml(g.reasons.join("; "))}. ${g.active} socios activos.</small>${first(g) ? `<br><small><b>Qué hacer:</b> ${ACTION[first(g).id]}.</small>` : ""}</li>`).join("")}</ol><p><b>Decisión:</b> empieza esta semana por ${escapeHtml(list[0].name)}${first(list[0]) ? `: ${ACTION[first(list[0]).id]}` : ""}. Cada gimnasio que se va son ${money(300)} al mes.</p>`;
   }
   if (question === "risk") {
     const items = [];
@@ -2760,48 +2763,16 @@ function advisorRoute(text) {
   return "first";
 }
 
+// The Advisor's door in the Resumen: what it will read and three questions; the chat opens in its own sheet.
 function renderAdvisor(data, churn) {
-  const chat = state.admin.advisor;
   const ai = state.coachMode === "ai";
-  const bubbles = chat.messages.map((m, i) => m.role === "user"
-    ? `<div class="advisor-msg is-user" data-key="adv:${i}"><p>${escapeHtml(m.content)}</p></div>`
-    : `<div class="advisor-msg" data-key="adv:${i}"><div class="coach-md">${m.html ?? coachMarkdown(m.content)}</div></div>`).join("");
-  return `<section class="card decision-bot" data-key="decision-bot"><p class="section-label">ASESOR DE SETTA · ${ai ? "IA GENERATIVA + MACHINE LEARNING" : "MACHINE LEARNING + REGLAS, CON TUS DATOS"}</p>
-    <div class="decision-head"><span class="coach-avatar">${icon("sparkles")}</span><div><h2>¿Qué decido con estos números?</h2><p class="muted">Lee el Balanced Scorecard, el churn y el modelo de machine learning, y te dice qué hacer. Toca una pregunta o escribe la tuya.</p></div></div>
-    <div class="coach-chips decision-chips">${DECISION_QUESTIONS.map(([id, text]) => `<button class="chip" data-action="advisor-ask" data-view="${id}" ${chat.sending ? "disabled" : ""}>${text}</button>`).join("")}</div>
-    ${bubbles ? `<div class="advisor-log">${bubbles}${chat.sending ? '<div class="advisor-msg"><span class="coach-dots" aria-label="Pensando"><i></i><i></i><i></i></span></div>' : ""}</div>` : ""}
-    ${chat.error ? `<div class="notice warning">${escapeHtml(chat.error)}</div>` : ""}
-    <form id="advisor-form" class="coach-form" novalidate><textarea data-advisor-draft rows="2" maxlength="1500" placeholder="Ej.: ¿qué hago para no perder gimnasios este trimestre?" aria-label="Tu pregunta">${escapeHtml(chat.draft)}</textarea><button class="btn" type="submit" ${chat.sending ? "disabled" : ""}>Preguntar</button></form>
-    ${chat.messages.length ? `<button class="inline-link" data-action="advisor-clear">Empezar de nuevo</button>` : ""}
+  const below = data.kpis.filter((k) => k.met === false).length;
+  const risky = churn?.gyms ? churn.gyms.filter((g) => g.risk !== "bajo").length : null;
+  return `<section class="card bot-teaser" data-key="advisor-teaser"><div class="bot-teaser-head"><span class="bot-orb is-big" data-state="${state.admin.advisor.sending ? "thinking" : "idle"}" aria-hidden="true"></span><div><p class="section-label">ASESOR DE SETTA · ${ai ? "IA GENERATIVA + MACHINE LEARNING" : "MACHINE LEARNING + REGLAS"}</p><h2>¿Qué decido con estos números?</h2></div></div>
+    <p class="muted">Lee el Balanced Scorecard (${below} de ${data.kpis.length} indicadores bajo meta), el churn${risky === null ? "" : ` (${risky} ${risky === 1 ? "gimnasio" : "gimnasios"} en riesgo)`} y el modelo de machine learning, y te dice qué hacer esta semana.</p>
+    <div class="bot-chips">${DECISION_QUESTIONS.slice(0, 3).map(([id, text], i) => `<button type="button" class="chip bot-chip" data-style="--i:${i}" data-action="bot-ask" data-kind="advisor" data-view="${id}" data-text="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}</div>
+    <button class="btn bot-teaser-open" data-action="bot-open" data-kind="advisor">${icon("sparkles")}${state.admin.advisor.messages.length ? "Seguir la conversación" : "Abrir el Asesor"}</button>
   </section>`;
-}
-
-async function askAdvisor(text, id = null) {
-  const chat = state.admin.advisor;
-  const question = String(text ?? chat.draft).trim();
-  if (!question || chat.sending) return;
-  chat.messages.push({ role: "user", content: question });
-  chat.draft = "";
-  chat.error = null;
-  const overview = state.admin.overview.data;
-  const churn = state.admin.churn.data;
-  if (state.coachMode !== "ai") {
-    chat.messages.push({ role: "assistant", content: "", html: overview ? decisionAnswer(overview, id || advisorRoute(question), churn) : "<p>Cargando los datos…</p>" });
-    render();
-    return;
-  }
-  chat.sending = true;
-  render();
-  try {
-    const reply = await api("/api/admin/advisor", { method: "POST", body: JSON.stringify({ messages: chat.messages.slice(-12).map(({ role, content }) => ({ role, content: content || "(respuesta con reglas)" })) }) });
-    chat.messages.push({ role: "assistant", content: reply.reply });
-  } catch (error) {
-    // Without AI (no key, limit or error) the rules still answer.
-    chat.messages.push({ role: "assistant", content: "", html: overview ? decisionAnswer(overview, id || advisorRoute(question), churn) : "" });
-    chat.error = `La IA no respondió (${error.message}); te contesto con las reglas.`;
-  }
-  chat.sending = false;
-  render();
 }
 
 // Each variable in plain words: what happens to churn when the variable is high.
@@ -2845,15 +2816,26 @@ function renderChurnSection(churn) {
   if (!churn.model) return `${top}<section class="card"><p class="muted">${escapeHtml(churn.note || "")}</p></section>`;
   const ev = churn.evaluation;
   const aucTen = ev?.auc ? Math.round(ev.auc * 10) : null;
-  const model = `<section class="card ml-card" data-key="churn-ml"><p class="section-label">MACHINE LEARNING · QUIÉN SE PUEDE IR</p><h2>Un modelo que aprende quién deja de entrenar</h2>
-    <p class="muted">Un gimnasio cancela SETTA cuando sus socios dejan de usarla. El modelo es un <b>Random Forest</b>: ${churn.model.trees} árboles de decisión que votan. Aprendió de <b>${formatNumber(churn.model.trainedOn)}</b> meses de socios, de ${monthLabel(churn.model.from)} a ${monthLabel(churn.model.through)}, quién entrenó un mes y no volvió el siguiente. Mira cuándo entrenó por última vez, cuánto y con qué constancia, y con eso predice el abandono de cada gimnasio cliente.</p>
+  const comparison = churn.model.comparison || [];
+  const bestMean = Math.max(...comparison.map((c) => c.mean ?? 0));
+  const champion = comparison.find((c) => c.champion);
+  const tie = champion && champion.mean < bestMean;
+  const folds = churn.model.folds || [];
+  const table = comparison.length ? `<div class="money-table ml-table" role="table" aria-label="Comparación de modelos">
+      <div class="money-row money-head" role="row"><span role="columnheader">Modelo</span>${folds.map((f) => `<span role="columnheader">${escapeHtml(monthLabel(f.month))}</span>`).join("")}<span role="columnheader">Promedio</span></div>
+      ${comparison.map((c) => `<div class="money-row${c.champion ? " is-champion" : ""}" role="row"><span role="cell">${escapeHtml(c.name)}${c.champion ? '<small class="champion-tag">En uso</small>' : ""}</span>${c.aucs.map((a) => `<span role="cell">${a === null ? "—" : decimalsLocal(a, 3)}</span>`).join("")}<span role="cell"><b>${c.mean === null ? "—" : decimalsLocal(c.mean, 3)}</b></span></div>`).join("")}
+    </div>` : "";
+  const model = `<section class="card ml-card" data-key="churn-ml"><p class="section-label">MACHINE LEARNING · QUIÉN SE PUEDE IR</p><h2>Tres modelos compiten; gana el que mejor predice</h2>
+    <p class="muted">Un gimnasio cancela SETTA cuando sus socios dejan de usarla. Con <b>${formatNumber(churn.model.trainedOn)}</b> meses de socios (${monthLabel(churn.model.from)} a ${monthLabel(churn.model.through)}) probamos una regresión logística, un Random Forest y un Gradient Boosting. Cada uno aprendió con los meses anteriores y predijo ${folds.length || 3} meses que no vio. Ganó <b>${escapeHtml(churn.model.kind)}</b>${tie ? ": los tres quedaron a menos de 0,005 de AUC, y ante un empate gana el más simple, que se explica y se audita mejor" : ", con el mejor AUC promedio"}.</p>
+    ${table}
+    <p class="chart-note">AUC: la probabilidad de que el modelo le dé más riesgo a un socio que se fue que a uno que se quedó (0,5 es al azar, 1 es perfecto). Ningún modelo ve el mes con el que se le evalúa.</p>
     ${ev ? `<div class="gym-stats">
-      <div class="${ev.auc >= 0.7 ? "is-good" : "is-risk"}"><small>¿DISTINGUE BIEN?</small><strong>${aucTen} de 10</strong><span>veces le da más riesgo al socio que se fue que al que se quedó (AUC ${decimalsLocal(ev.auc, 2)}; 5 de 10 sería al azar). Una regresión logística llega a ${decimalsLocal(ev.baselineAuc || 0, 2)}.</span></div>
+      <div class="${ev.auc >= 0.7 ? "is-good" : "is-risk"}"><small>¿DISTINGUE BIEN?</small><strong>${aucTen} de 10</strong><span>veces le da más riesgo al socio que se fue que al que se quedó (AUC ${decimalsLocal(ev.auc, 2)} en ${monthLabel(ev.month)}).</span></div>
       <div><small>PRUEBA CON ${monthLabel(ev.month).toUpperCase()}</small><strong>${ev.recall === null ? "—" : `${Math.round(ev.recall * ev.left)} de ${ev.left}`}</strong><span>socios que se fueron, detectados sin ver ${monthLabel(ev.month)}. ${ev.precision === null ? "" : `De cada 10 alertas, ${Math.round(ev.precision * 10)} fueron ciertas.`}</span></div>
     </div>` : ""}
     <h3 class="forecast-sub">Qué mira el modelo</h3>
-    <ol class="plan-steps">${churn.model.importance.slice(0, 4).map((w, i) => `<li><b>${i + 1}</b><div><strong>${escapeHtml(churnImportanceText(w))}</strong><span>${escapeHtml(w.label)} · ${percent(w.importance)} de la decisión del bosque · abandono ${percent(w.highRate || 0)} con valor alto y ${percent(w.lowRate || 0)} con valor bajo</span></div></li>`).join("")}</ol>
-    <p class="chart-note">Solo cifras por gimnasio: el dueño de SETTA nunca ve socios ni sesiones. El modelo se vuelve a entrenar con los datos del último mes completo.</p></section>`;
+    <ol class="plan-steps">${churn.model.importance.slice(0, 4).map((w, i) => `<li><b>${i + 1}</b><div><strong>${escapeHtml(churnImportanceText(w))}</strong><span>${escapeHtml(w.label)} · ${percent(w.importance)} del peso en el modelo · abandono ${percent(w.highRate || 0)} con valor alto y ${percent(w.lowRate || 0)} con valor bajo</span></div></li>`).join("")}</ol>
+    <p class="chart-note">Solo cifras por gimnasio: el dueño de SETTA nunca ve socios ni sesiones. Los modelos se vuelven a entrenar y comparar cuando cambian los datos.</p></section>`;
   const criteria = churn.criteria || [];
   const risk = `<section class="card ml-card" data-key="churn-risk"><p class="section-label">RIESGO DE CANCELACIÓN · CRITERIOS</p><h2>¿Qué gimnasio nos puede cancelar?</h2>
     <p class="muted">Cada gimnasio cliente se revisa con ${criteria.length} criterios, cada uno sí o no, con lo que registra la app. <b>Riesgo alto:</b> un pago atrasado o dos criterios o más. <b>Medio:</b> un criterio. <b>Bajo:</b> ninguno.</p>
@@ -3366,94 +3348,391 @@ function coachConsented() {
 
 function renderProfileCoach() {
   if (!state.coachEnabled) return "";
-  return `<div class="profile-coach" data-key="profile-coach"><span class="metric-icon">${icon("sparkles")}</span><div><strong>Pregúntale al Coach</strong><small>${state.coachMode === "ai" ? "Técnica, progresión, RIR y recomendaciones con tus datos." : "Tu próxima sesión con pesos, estancamientos, técnica, calentamiento y constancia, calculados con tus registros."}</small></div><button class="btn" data-action="coach-open">Abrir chat</button></div>`;
+  return `<div class="profile-coach" data-key="profile-coach"><span class="bot-orb" data-state="idle" aria-hidden="true"></span><div><strong>Pregúntale al Coach</strong><small>${state.coachMode === "ai" ? "IA y machine learning con tus datos: pesos, técnica, progreso y constancia." : "Tu próxima sesión con pesos, estancamientos, técnica y constancia, calculados con machine learning sobre tus registros."}</small></div><button class="btn" data-action="bot-open" data-kind="coach">${icon("sparkles")}Abrir el Coach</button></div>`;
 }
 
 function coachText(text) {
   return escapeHtml(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>");
 }
 
-function renderCoachModal() {
-  const chat = state.coach;
-  const consent = state.coachMode === "rules" || coachConsented();
-  const log = chat.messages.map((message, index) => {
-    const typing = message.role === "assistant" && index === chat.revealIndex;
-    const content = typing ? message.content.slice(0, chat.revealChars) : message.content;
-    return `<div class="coach-msg is-${message.role}${typing ? " is-streaming" : ""}" data-key="coach-msg:${index}">${message.role === "assistant" ? `<span class="coach-avatar" aria-hidden="true">${icon("sparkles")}</span><div class="coach-md">${coachMarkdown(content)}</div>` : `<p>${coachText(message.content)}</p>`}</div>`;
-  }).join("");
-  const firstName = escapeHtml(state.user.displayName.split(/\s+/)[0]);
-  const intro = state.workouts.length
-    ? `Hola, ${firstName}. Ya leí tu perfil, tus récords y tus últimas sesiones${state.coachMode === "rules" ? "; calculo tus pesos con las reglas de progresión de SETTA y con modelos de machine learning sobre tus datos, y nada sale de la app" : ""}. Pregúntame lo que le preguntarías a tu entrenador, o empieza por aquí:`
-    : `Hola, ${firstName}. Cuando registres sesiones te daré pesos y ajustes con tus números. Mientras tanto, pregúntame lo que quieras:`;
-  const empty = !chat.messages.length ? `<div class="coach-empty" data-key="coach-empty"><div class="coach-hero"><span class="coach-avatar is-big" aria-hidden="true">${icon("sparkles")}</span><p>${intro}</p></div><div class="coach-chips">${coachSuggestions().map((text) => `<button type="button" class="chip" data-action="coach-suggest" data-text="${escapeHtml(text)}">${escapeHtml(text)}</button>`).join("")}</div></div>` : "";
+// ---- The two bots: SETTA Coach (the member) and the Advisor (the owner of SETTA). They share one chat sheet:
+// the answer streams in as the model writes it, and while it waits the sheet says which step is running (the
+// server reports each one). Each bot opens with its own machine learning, in numbers, before any question.
+const BOTS = {
+  coach: {
+    title: "SETTA Coach", fab: "Coach", url: "/api/coach/chat", placeholder: "Pregúntale al Coach…",
+    stages: [["context", "Leo tu perfil, tus récords y tus últimas sesiones"], ["model", "Calculo tu riesgo y tu progreso con machine learning"], ["thinking", "Escribo tu respuesta"]],
+  },
+  advisor: {
+    title: "Asesor de SETTA", fab: "Asesor", url: "/api/admin/advisor", placeholder: "Pregúntale al Asesor…",
+    stages: [["context", "Leo el scorecard, los cobros y los costos"], ["model", "Comparo 3 modelos de machine learning de churn"], ["forecast", "Proyecto los próximos 12 meses"], ["thinking", "Escribo la recomendación"]],
+  },
+};
+
+function freshChat() {
+  return { messages: [], draft: "", sending: false, error: null, stage: null, abort: null };
+}
+
+function botChat(kind) {
+  return kind === "advisor" ? state.admin.advisor : state.coach;
+}
+
+function botLive(chat) {
+  if (!chat.sending) return "idle";
+  const last = chat.messages.at(-1);
+  return last?.role === "assistant" && last.content ? "writing" : "thinking";
+}
+
+function botRows(text) {
+  const lines = String(text || "").split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 38)), 0);
+  return Math.min(5, Math.max(1, lines));
+}
+
+function htmlText(html) {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  return template.content.textContent.replace(/\s+/g, " ").trim();
+}
+
+function renderBotFab() {
+  if (state.modal) return "";
+  const kind = isAdmin() ? "advisor" : state.coachEnabled && ["dashboard", "progress", "history"].includes(state.tab) ? "coach" : null;
+  if (!kind) return "";
+  const busy = botChat(kind).sending;
+  return `<button class="bot-fab" data-key="bot-fab:${kind}" data-exit data-action="bot-open" data-kind="${kind}" aria-label="Abrir ${BOTS[kind].title}"><span class="bot-orb" data-state="${busy ? "thinking" : "idle"}" aria-hidden="true"></span><span>${BOTS[kind].fab}</span></button>`;
+}
+
+function renderBotModal(kind) {
+  const chat = botChat(kind);
+  const ai = state.coachMode === "ai";
+  const consent = kind !== "coach" || !ai || coachConsented();
+  const live = botLive(chat);
+  const status = live === "thinking" ? "Pensando…" : live === "writing" ? "Escribiendo…" : ai ? "IA generativa + machine learning" : "Con tus datos · sin salir de la app";
+  const last = chat.messages.at(-1);
+  const settled = !chat.sending && last?.role === "assistant" && !last.streaming && last.shown === undefined;
   const body = consent
-    ? `<div class="coach-log" aria-live="polite">${empty}${log}${chat.sending ? '<div class="coach-msg is-assistant is-typing" data-key="coach-typing"><span class="coach-avatar" aria-hidden="true">' + icon("sparkles") + '</span><p class="coach-dots"><i></i><i></i><i></i><span class="sr-only">Pensando</span></p></div>' : ""}</div>${chat.error ? `<div class="notice warning" data-key="coach-error">${escapeHtml(chat.error)}</div>` : ""}`
-    : `<div class="notice" data-key="coach-consent">Para responderte, el Coach envía tu pregunta, tu perfil (edad, peso, objetivo, experiencia y limitaciones que declaraste) un resumen de tus últimas 8 sesiones, tus récords, tu constancia, la rutina que te asignó tu entrenador y las molestias que reportaste en el último mes a Anthropic, el proveedor de la IA. SETTA no guarda la conversación. No reemplaza a un médico ni a tu entrenador.</div>`;
+    ? `<div class="bot-log" aria-live="polite">${chat.messages.length ? "" : renderBotEmpty(kind)}${chat.messages.map((m, i) => renderBotMessage(kind, m, i)).join("")}${live === "thinking" ? renderBotSteps(kind, chat.stage) : ""}${settled ? renderBotFollowups(kind) : ""}</div>${chat.error ? `<div class="notice warning bot-error" data-key="bot-error" role="alert">${escapeHtml(chat.error)}</div>` : ""}`
+    : `<div class="bot-consent" data-key="coach-consent"><span class="bot-orb is-big" data-state="idle" aria-hidden="true"></span><h3>Antes de empezar</h3><p>Para responderte, el Coach envía tu pregunta, tu perfil (edad, peso, objetivo, experiencia y limitaciones que declaraste), un resumen de tus últimas 8 sesiones, tus récords, tu constancia, lo que predice el machine learning con tus datos, la rutina de tu entrenador y las molestias del último mes a Anthropic, el proveedor de la IA.</p><p>SETTA no guarda la conversación. El Coach no reemplaza a un médico ni a tu entrenador.</p></div>`;
+  const sendButton = chat.sending && ai
+    ? `<button type="button" class="bot-send is-stop" data-action="bot-stop" data-kind="${kind}" aria-label="Detener la respuesta">${icon("stop")}</button>`
+    : `<button type="submit" class="bot-send" aria-label="Enviar" ${chat.draft.trim() && !chat.sending ? "" : "disabled"}>${icon("arrow-up")}</button>`;
   const foot = consent
-    ? `<form id="coach-form" class="coach-form" novalidate><textarea data-coach-draft rows="2" maxlength="1500" placeholder="Escribe tu pregunta…" aria-label="Tu pregunta">${escapeHtml(chat.draft)}</textarea><button class="btn" type="submit" ${chat.sending ? "disabled" : ""} aria-label="Enviar">Enviar</button></form>`
-    : `<footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="profile">Ahora no</button><button type="button" class="btn" data-action="coach-consent">Entendido</button></footer>`;
-  return `<div class="modal-backdrop" data-key="backdrop:coach" data-exit data-dismiss><section class="modal coach-modal" role="dialog" aria-modal="true" aria-label="SETTA Coach">
+    ? `<form id="bot-form" class="bot-composer" data-kind="${kind}" novalidate><textarea data-bot-draft="${kind}" rows="${botRows(chat.draft)}" maxlength="1500" placeholder="${BOTS[kind].placeholder}" aria-label="Tu pregunta" enterkeyhint="send">${escapeHtml(chat.draft)}</textarea>${sendButton}</form>`
+    : `<footer class="modal-foot confirm-foot"><button type="button" class="btn secondary" data-action="close-modal">Ahora no</button><button type="button" class="btn" data-action="coach-consent">Entendido</button></footer>`;
+  return `<div class="modal-backdrop" data-key="backdrop:${kind}" data-exit data-dismiss><section class="modal bot-modal coach-modal" role="dialog" aria-modal="true" aria-label="${BOTS[kind].title}">
     <span class="sheet-grabber" aria-hidden="true"></span>
-    ${sheetHead(state.coachMode === "ai" ? "SETTA COACH · IA" : "SETTA COACH · CON TUS DATOS", "Pregúntale al Coach")}
-    <div class="modal-body coach-body">${body}</div>
+    <header class="bot-head"><span class="bot-orb" data-state="${live}" aria-hidden="true"></span><div class="bot-title"><h2>${BOTS[kind].title}</h2><small class="bot-status" data-key="status:${live}">${status}</small></div>${chat.messages.length && !chat.sending ? `<button type="button" class="icon-button" data-action="bot-reset" data-kind="${kind}" aria-label="Nueva conversación">${icon("refresh")}</button>` : ""}<button type="button" class="icon-button" data-action="close-modal" aria-label="Cerrar">${icon("close")}</button></header>
+    <div class="modal-body bot-body">${body}</div>
     ${foot}
   </section></div>`;
 }
 
-async function sendCoach(text) {
+function renderBotMessage(kind, m, i) {
+  if (m.role === "user") return `<div class="bot-msg is-user" data-key="bot:${kind}:${i}"><p>${coachText(m.content)}</p></div>`;
+  const revealing = m.shown !== undefined;
+  const html = m.html ?? coachMarkdown(revealing ? m.content.slice(0, m.shown) : m.content);
+  const done = !m.streaming && !revealing;
+  return `<div class="bot-msg is-assistant${m.streaming || revealing ? " is-streaming" : ""}" data-key="bot:${kind}:${i}"><span class="bot-orb is-small" data-state="${m.streaming ? "writing" : "idle"}" aria-hidden="true"></span><div class="bot-bubble"><div class="coach-md">${html}</div>${done ? `<div class="bot-tools" data-key="tools:${kind}:${i}"><button type="button" class="bot-tool" data-action="bot-copy" data-kind="${kind}" data-index="${i}">${icon("copy")}Copiar</button>${m.note ? `<small>${escapeHtml(m.note)}</small>` : ""}</div>` : ""}</div></div>`;
+}
+
+// What the server is doing while the answer has not started: each step it reported, done or running.
+function renderBotSteps(kind, stage) {
+  if (state.coachMode !== "ai") return `<div class="bot-msg is-assistant is-working" data-key="bot-working"><span class="bot-orb is-small" data-state="thinking" aria-hidden="true"></span><div class="bot-bubble"><p class="coach-dots"><i></i><i></i><i></i><span class="sr-only">Calculando</span></p></div></div>`;
+  const order = BOTS[kind].stages;
+  const now = Math.max(0, order.findIndex(([id]) => id === stage));
+  return `<div class="bot-msg is-assistant is-working" data-key="bot-working"><span class="bot-orb is-small" data-state="thinking" aria-hidden="true"></span><ol class="bot-steps">${order.map(([id, label], i) => `<li class="${i < now ? "is-done" : i === now ? "is-now" : ""}" data-key="step:${id}:${i < now ? "done" : i === now ? "now" : "wait"}"><span class="bot-step-dot">${i < now ? icon("check") : ""}</span>${label}</li>`).join("")}</ol></div>`;
+}
+
+function botQuestions(kind) {
+  return kind === "advisor" ? DECISION_QUESTIONS.map(([id, text]) => ({ id, text })) : coachSuggestions().map((text) => ({ id: null, text }));
+}
+
+function renderBotChips(kind, list) {
+  return list.map((q, i) => `<button type="button" class="chip bot-chip" data-key="chip:${kind}:${escapeHtml(q.text)}" data-style="--i:${i}" data-action="bot-suggest" data-kind="${kind}" data-text="${escapeHtml(q.text)}"${q.id ? ` data-view="${q.id}"` : ""}>${escapeHtml(q.text)}</button>`).join("");
+}
+
+function renderBotFollowups(kind) {
+  const asked = new Set(botChat(kind).messages.filter((m) => m.role === "user").map((m) => m.content));
+  const next = botQuestions(kind).filter((q) => !asked.has(q.text)).slice(0, 3);
+  return next.length ? `<div class="bot-follow" data-key="follow:${kind}:${asked.size}"><small>Sigue con</small><div class="bot-chips">${renderBotChips(kind, next)}</div></div>` : "";
+}
+
+function renderBotEmpty(kind) {
+  const first = escapeHtml(state.user.displayName.split(/\s+/)[0]);
+  const ai = state.coachMode === "ai";
+  const hello = kind === "coach"
+    ? (state.workouts.length ? `Ya leí tus sesiones, tus récords y lo que predice el machine learning con tus datos. Pregúntame lo que le preguntarías a tu entrenador.` : "Cuando registres sesiones te daré pesos y ajustes con tus números. Mientras tanto, pregúntame lo que quieras.")
+    : `Leo el Balanced Scorecard, el churn y los modelos de machine learning de SETTA, y te digo qué decidir esta semana${ai ? "" : ", con reglas que puedes comprobar"}.`;
+  return `<div class="bot-empty" data-key="bot-empty:${kind}">
+    <div class="bot-hero"><span class="bot-orb is-big" data-state="idle" aria-hidden="true"></span><h3>Hola, ${first}.</h3><p>${hello}</p></div>
+    ${kind === "coach" ? renderCoachInsights() : renderAdvisorSignals()}
+    <div class="bot-chips is-start">${renderBotChips(kind, botQuestions(kind).slice(0, kind === "coach" ? 5 : 6))}</div>
+  </div>`;
+}
+
+// The member's own machine learning, before any question: drop-off risk, the trend of the main exercises and
+// the habit. Each block asks the Coach about itself.
+function renderCoachInsights() {
+  const ins = state.coach.insights;
+  if (!ins) return `<div class="bot-insights is-loading" data-key="ins-loading" aria-label="Calculando tus modelos"><span></span><span></span></div>`;
+  if (ins.failed) return "";
+  const blocks = [];
+  const r = ins.risk;
+  if (r) {
+    const scale = Math.max(0.15, (r.baseRate || 0.05) * 3);
+    const fill = r.trained ? Math.min(1, (r.probability || 0) / scale) : 1;
+    const level = r.trained ? r.level : "alto";
+    blocks.push(`<button type="button" class="ins-card ins-risk is-${level}" data-key="ins-risk" data-action="bot-suggest" data-kind="coach" data-text="¿Por qué mi riesgo de dejar de entrenar es ese y qué hago para bajarlo?">
+      <small>RIESGO DE DEJAR DE ENTRENAR</small>
+      <strong>${r.trained ? escapeHtml(r.shown) : "Alto"}</strong>
+      <span class="ins-meter" aria-hidden="true"><i data-style="--fill:${fill.toFixed(3)}"></i><b data-style="--at:${Math.min(1, (r.baseRate || 0) / scale).toFixed(3)}"></b></span>
+      <em>${r.trained ? `Riesgo ${level} · promedio de los socios ${escapeHtml(r.base)}` : "Sin sesiones el mes pasado"}</em>
+      ${r.reasons?.length ? `<p>${r.risky ? "Lo sube" : "Te protege"}: ${escapeHtml(r.reasons.slice(0, 2).join("; "))}.</p>` : ""}
+      <small class="ins-model">${escapeHtml(r.kind || "Modelo")} · el mejor de 3 modelos${r.auc ? ` · AUC ${decimalsLocal(r.auc, 2)}` : ""}</small>
+    </button>`);
+  }
+  for (const p of ins.progress || []) {
+    const up = p.perWeek >= 0;
+    blocks.push(`<button type="button" class="ins-card ins-trend" data-key="ins-trend:${escapeHtml(p.name)}" data-action="bot-suggest" data-kind="coach" data-text="${escapeHtml(`¿Cómo voy en ${p.name} y qué peso pongo hoy?`)}">
+      <small>${escapeHtml(p.name.toUpperCase())} · 1RM ESTIMADO</small>
+      <strong class="${up ? "is-up" : "is-down"}">${up ? "+" : "−"}${formatWeight(Math.abs(p.perWeek), weightUnit(), 1)}<span>/sem</span></strong>
+      ${trendSpark(p)}
+      <em>En 4 semanas ≈ ${formatWeight(Math.max(0, p.in4), weightUnit(), 1)}</em>
+      <small class="ins-model">${escapeHtml(p.modelName)}${p.mae !== null ? ` · error ${formatWeight(p.mae, weightUnit(), 1)}` : ""} · mejor de ${p.compared.length}</small>
+    </button>`);
+  }
+  const c = ins.consistency;
+  if (c && c.lastDate) {
+    const goal = c.goal ? c.goal * 4 : null;
+    blocks.push(`<button type="button" class="ins-card ins-habit" data-key="ins-habit" data-action="bot-suggest" data-kind="coach" data-text="Revisa mi constancia de las últimas 4 semanas">
+      <small>CONSTANCIA · 28 DÍAS</small>
+      <strong>${c.sessions28}<span>${goal ? ` de ${goal}` : " sesiones"}</span></strong>
+      ${goal ? `<span class="ins-meter is-habit" aria-hidden="true"><i data-style="--fill:${Math.min(1, c.sessions28 / goal).toFixed(3)}"></i></span>` : ""}
+      <em>${c.since === 0 ? "Entrenaste hoy" : `Última sesión hace ${c.since} ${c.since === 1 ? "día" : "días"}`}</em>
+    </button>`);
+  }
+  if (!blocks.length) return "";
+  return `<div class="bot-insights" data-key="ins-ready"><p class="bot-insights-label">${icon("sparkles")}Lo que dicen tus modelos</p><div class="ins-grid">${blocks.join("")}</div></div>`;
+}
+
+// The estimated 1RM of the last sessions (what happened) and where the winning curve takes it in 4 weeks (dashed).
+function trendSpark(p) {
+  const pts = p.points;
+  if (!pts || pts.length < 2) return "";
+  const t0 = Date.parse(pts[0].date);
+  const xs = pts.map((x) => (Date.parse(x.date) - t0) / 86400000);
+  const lastX = xs.at(-1);
+  const endX = lastX + 28;
+  const ys = [...pts.map((x) => x.e1rm), p.in4];
+  const top = Math.max(...ys);
+  const bottom = Math.min(...ys);
+  const span = top - bottom || 1;
+  const X = (d) => ((d / endX) * 100).toFixed(2);
+  const Y = (v) => (88 - ((v - bottom) / span) * 76).toFixed(2);
+  const real = pts.map((x, i) => `${X(xs[i])},${Y(x.e1rm)}`).join(" ");
+  return `<svg class="ins-spark" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline class="s-real" points="${real}" /><polyline class="s-1" points="${X(lastX)},${Y(pts.at(-1).e1rm)} ${X(endX)},${Y(p.in4)}" /></svg>`;
+}
+
+// What the Advisor sees before any question, from the same data as the Resumen and the Proyección.
+function renderAdvisorSignals() {
+  const overview = state.admin.overview.data;
+  const churn = state.admin.churn.data;
+  if (!overview) return `<div class="bot-insights is-loading" data-key="ins-loading"><span></span><span></span></div>`;
+  const below = overview.kpis.filter((k) => k.met === false);
+  const blocks = [`<button type="button" class="ins-card ins-kpi${below.length ? " is-medio" : " is-bajo"}" data-key="sig-kpi" data-action="bot-suggest" data-kind="advisor" data-view="first" data-text="¿Qué decido primero?">
+    <small>BALANCED SCORECARD</small><strong>${overview.kpis.length - below.length}<span> de ${overview.kpis.length} en meta</span></strong>
+    <em>${below.length ? `Bajo meta: ${escapeHtml(below.slice(0, 3).map((k) => k.name).join(", "))}${below.length > 3 ? "…" : ""}` : "Todo lo medido está en meta"}</em></button>`];
+  if (churn?.gyms) {
+    const risky = churn.gyms.filter((g) => g.risk !== "bajo");
+    const high = churn.gyms.filter((g) => g.risk === "alto");
+    blocks.push(`<button type="button" class="ins-card ins-churn is-${high.length ? "alto" : risky.length ? "medio" : "bajo"}" data-key="sig-churn" data-action="bot-suggest" data-kind="advisor" data-view="churn" data-text="¿Qué gimnasio se nos puede ir?">
+      <small>GIMNASIOS EN RIESGO</small><strong>${risky.length}<span> de ${churn.gyms.length}</span></strong>
+      <em>${risky.length ? escapeHtml(risky.slice(0, 2).map((g) => `${g.name} (${g.risk})`).join(", ")) : "Ninguno cumple los criterios"}</em>
+      <small class="ins-model">${money(risky.length * 300)} de MRR en juego</small></button>`);
+  }
+  if (churn?.model && churn.members) {
+    blocks.push(`<button type="button" class="ins-card ins-model-card" data-key="sig-model" data-action="bot-suggest" data-kind="advisor" data-text="Explícame el modelo de machine learning: cuál ganó, qué tan confiable es y qué variables pesan más">
+      <small>SOCIOS QUE DEJARÍAN DE ENTRENAR</small><strong>${Math.round(churn.members.expectedLeaving)}<span> de ${formatNumber(churn.members.active)}</span></strong>
+      <em>${percent(churn.members.predictedRate)} este mes, según el modelo</em>
+      <small class="ins-model">${escapeHtml(churn.model.kind)} · ganó entre 3${churn.evaluation?.auc ? ` · AUC ${decimalsLocal(churn.evaluation.auc, 2)}` : ""}</small></button>`);
+  }
+  return `<div class="bot-insights" data-key="ins-ready"><p class="bot-insights-label">${icon("sparkles")}Señales de hoy</p><div class="ins-grid">${blocks.join("")}</div></div>`;
+}
+
+async function loadCoachInsights(force = false) {
   const chat = state.coach;
+  if (chat.insightsLoading || (!force && chat.insights && Date.now() - (chat.insightsAt || 0) < 300000)) return;
+  chat.insightsLoading = true;
+  try {
+    chat.insights = await api("/api/coach/insights");
+    chat.insightsAt = Date.now();
+  } catch {
+    chat.insights = chat.insights || { failed: true };
+  }
+  chat.insightsLoading = false;
+  if (state.modal === "coach") render();
+}
+
+function openBot(kind) {
+  const chat = botChat(kind);
+  chat.error = null;
+  state.modal = kind;
+  if (kind === "coach") loadCoachInsights();
+  if (kind === "advisor") { adminData("overview", "/api/admin/overview"); adminData("churn", "/api/admin/churn"); }
+  render();
+  scrollBot();
+}
+
+// The answer of the server, one JSON per line while the model writes; a JSON answer (the rules) comes whole.
+async function streamBot(kind, messages, onEvent, signal) {
+  const response = await fetch(BOTS[kind].url, {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ messages, stream: true }), signal,
+  });
+  if (!(response.headers.get("Content-Type") || "").includes("ndjson")) {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error(data.error || "No se pudo completar la solicitud."), { data, status: response.status });
+    onEvent({ whole: data.reply ?? "" });
+    return;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, cut).trim();
+      buffer = buffer.slice(cut + 1);
+      if (line) onEvent(JSON.parse(line));
+    }
+  }
+  if (buffer.trim()) onEvent(JSON.parse(buffer));
+}
+
+let botFrame = 0;
+function scheduleBotRender() {
+  if (botFrame) return;
+  botFrame = requestAnimationFrame(() => {
+    botFrame = 0;
+    const log = document.querySelector(".bot-log");
+    const near = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 160;
+    render();
+    if (near) scrollBot();
+  });
+}
+
+function scrollBot(smooth = false) {
+  const log = document.querySelector(".bot-log");
+  if (log) log.scrollTo({ top: log.scrollHeight, behavior: smooth && !reduceMotion.matches ? "smooth" : "auto" });
+}
+
+async function sendBot(kind, text, view = null) {
+  const chat = botChat(kind);
   const question = String(text ?? chat.draft).trim();
   if (!question || chat.sending) return;
   chat.messages.push({ role: "user", content: question });
   chat.draft = "";
   chat.error = null;
-  chat.sending = true;
-  render();
-  scrollCoach();
-  try {
-    const data = await api("/api/coach/chat", { method: "POST", body: JSON.stringify({ messages: chat.messages.slice(-12) }) });
-    chat.messages.push({ role: "assistant", content: data.reply });
-    chat.sending = false;
-    revealCoach(chat.messages.length - 1);
+  if (kind === "advisor" && state.coachMode !== "ai") {
+    advisorRules(question, view);
     return;
-  } catch (error) {
-    chat.messages.pop();
-    chat.draft = question;
-    chat.error = error.message;
   }
-  chat.sending = false;
+  chat.sending = true;
+  chat.stage = null;
+  const answer = { role: "assistant", content: "", streaming: true };
+  const controller = new AbortController();
+  chat.abort = controller;
   render();
-  scrollCoach();
+  scrollBot(true);
+  const history = chat.messages.slice(-12).map((m) => ({ role: m.role, content: m.content || (m.html ? htmlText(m.html) : "") })).filter((m) => m.content);
+  let whole = false;
+  let failed = null;
+  try {
+    await streamBot(kind, history, (event) => {
+      if (event.error) throw new Error(event.error);
+      if (event.stage) chat.stage = event.stage;
+      if (event.t !== undefined || event.whole !== undefined || event.replace !== undefined) {
+        if (!chat.messages.includes(answer)) chat.messages.push(answer);
+        if (event.whole !== undefined) { answer.content = event.whole; whole = true; }
+        else if (event.replace !== undefined) answer.content = event.replace;
+        else answer.content += event.t;
+      }
+      scheduleBotRender();
+    }, controller.signal);
+    if (!answer.content) throw new Error("No llegó la respuesta. Prueba de nuevo.");
+  } catch (error) {
+    if (error.name === "AbortError") {
+      if (answer.content) answer.note = "Detuviste la respuesta.";
+    } else {
+      failed = error;
+    }
+  }
+  answer.streaming = false;
+  chat.sending = false;
+  chat.stage = null;
+  chat.abort = null;
+  if (failed && kind === "advisor") {
+    // Without AI (no key, limit or error) the rules still answer, with the same figures.
+    if (chat.messages.includes(answer)) chat.messages.splice(chat.messages.indexOf(answer), 1);
+    chat.messages.pop();
+    advisorRules(question, view, `La IA no respondió (${failed.message}); te contesto con las reglas.`);
+    return;
+  }
+  if (failed) {
+    if (!answer.content) {
+      if (chat.messages.includes(answer)) chat.messages.splice(chat.messages.indexOf(answer), 1);
+      chat.messages.pop();
+      chat.draft = question;
+    }
+    chat.error = failed.message;
+  }
+  if (!answer.content && chat.messages.includes(answer)) chat.messages.splice(chat.messages.indexOf(answer), 1);
+  if (whole) revealBot(kind, answer);
+  else { render(); scrollBot(); }
 }
 
-// The answer appears as if it were being written, a few words at a time.
-function revealCoach(index) {
-  const chat = state.coach;
-  const text = chat.messages[index].content;
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-    chat.revealIndex = null;
-    render();
-    scrollCoach();
-    return;
-  }
-  chat.revealIndex = index;
-  chat.revealChars = 0;
-  const step = Math.max(3, Math.ceil(text.length / 120));
+// The Advisor without AI: the rules of decisionAnswer() over the scorecard and the churn model.
+function advisorRules(question, view, error = null) {
+  const chat = state.admin.advisor;
+  if (!chat.messages.length || chat.messages.at(-1).content !== question) chat.messages.push({ role: "user", content: question });
+  const overview = state.admin.overview.data;
+  const churn = state.admin.churn.data;
+  chat.messages.push({ role: "assistant", content: "", html: overview ? decisionAnswer(overview, view || advisorRoute(question), churn) : "<p>Cargando los datos…</p>" });
+  chat.error = error;
+  render();
+  scrollBot(true);
+}
+
+// A whole answer (the free rules engine) appears as if it were being written, a few words at a time.
+function revealBot(kind, message) {
+  if (reduceMotion.matches) { render(); scrollBot(); return; }
+  message.shown = 0;
+  const step = Math.max(3, Math.ceil(message.content.length / 110));
   const tick = () => {
-    if (chat.revealIndex !== index || state.modal !== "coach") { chat.revealIndex = null; render(); return; }
-    chat.revealChars = Math.min(text.length, chat.revealChars + step);
-    if (chat.revealChars >= text.length) chat.revealIndex = null;
-    render();
-    const log = document.querySelector(".coach-log");
-    if (log && log.scrollHeight - log.scrollTop - log.clientHeight < 120) log.scrollTop = log.scrollHeight;
-    if (chat.revealIndex === index) setTimeout(tick, 16);
+    if (state.modal !== kind || !botChat(kind).messages.includes(message)) { delete message.shown; render(); return; }
+    message.shown = Math.min(message.content.length, message.shown + step);
+    if (message.shown >= message.content.length) delete message.shown;
+    scheduleBotRender();
+    if (message.shown !== undefined) setTimeout(tick, 16);
   };
   tick();
 }
 
-function scrollCoach() {
-  const log = document.querySelector(".coach-log");
-  if (log) log.scrollTop = log.scrollHeight;
+function copyBot(kind, index) {
+  const m = botChat(kind).messages[index];
+  if (!m) return;
+  const text = m.html ? htmlText(m.html) : m.content.replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#{1,4}\s+/gm, "");
+  navigator.clipboard?.writeText(text).then(() => toast("Respuesta copiada"), () => toast("No se pudo copiar", "error"));
+}
+
+function resetBot(kind) {
+  const chat = botChat(kind);
+  chat.abort?.abort();
+  Object.assign(chat, freshChat());
+  render();
 }
 
 function renderProfileGyms() {
@@ -3531,7 +3810,7 @@ function renderModal() {
   if (state.modal === "calendar") return renderCalendarModal();
   if (state.modal === "calendar-day") return renderDayModal();
   if (state.modal === "profile") return renderProfileModal();
-  if (state.modal === "coach") return renderCoachModal();
+  if (state.modal === "coach" || state.modal === "advisor") return renderBotModal(state.modal);
   if (state.modal === "confirm-delete") return renderDeleteModal();
   if (state.modal === "tutorial") return renderTutorial();
   return "";
@@ -4018,10 +4297,11 @@ function installEvents() {
   app.addEventListener("input", (event) => {
     const element = event.target;
     const data = element.dataset;
-    if (data.coachDraft !== undefined) {
-      state.coach.draft = element.value;
-    } else if (data.advisorDraft !== undefined) {
-      state.admin.advisor.draft = element.value;
+    if (data.botDraft !== undefined) {
+      botChat(data.botDraft).draft = element.value;
+      element.rows = botRows(element.value);
+      const send = element.form?.querySelector('button[type="submit"]');
+      if (send) send.disabled = !element.value.trim() || botChat(data.botDraft).sending;
     } else if (data.gymField) {
       state.gymForm[data.gymField] = element.value;
     } else if (data.brandField) {
@@ -4092,12 +4372,18 @@ function installEvents() {
     importPayments(event.target.files?.[0]);
     event.target.value = "";
   });
+  // Enter sends on a keyboard; Shift+Enter is a new line. On a phone the send button does it.
+  app.addEventListener("keydown", (event) => {
+    const kind = event.target.dataset?.botDraft;
+    if (!kind || event.key !== "Enter" || event.shiftKey || event.isComposing || !matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    event.preventDefault();
+    sendBot(kind);
+  });
   app.addEventListener("submit", (event) => {
     if (event.target.id === "auth-form") handleAuth(event);
     if (event.target.id === "profile-form") saveProfile(event);
     if (event.target.id === "gym-join-form") { event.preventDefault(); joinGym(); }
-    if (event.target.id === "coach-form") { event.preventDefault(); sendCoach(); }
-    if (event.target.id === "advisor-form") { event.preventDefault(); askAdvisor(); }
+    if (event.target.id === "bot-form") { event.preventDefault(); sendBot(event.target.dataset.kind); }
     if (event.target.id === "gym-create-form") { event.preventDefault(); createGym(); }
   });
   // Exercise suggestions close when the focus moves to any other field.
@@ -4145,9 +4431,13 @@ function handleAction(element) {
       render();
     }
   }
-  if (action === "coach-open") { state.coach.error = null; state.modal = "coach"; render(); scrollCoach(); }
-  if (action === "coach-consent") { try { localStorage.setItem(COACH_CONSENT_KEY, "1"); } catch {} render(); document.querySelector("[data-coach-draft]")?.focus(); }
-  if (action === "coach-suggest") sendCoach(element.dataset.text);
+  if (action === "bot-open" || action === "coach-open") openBot(element.dataset.kind || "coach");
+  if (action === "bot-ask") { openBot(element.dataset.kind); sendBot(element.dataset.kind, element.dataset.text, element.dataset.view || null); }
+  if (action === "bot-suggest") sendBot(element.dataset.kind, element.dataset.text, element.dataset.view || null);
+  if (action === "bot-stop") botChat(element.dataset.kind).abort?.abort();
+  if (action === "bot-reset") resetBot(element.dataset.kind);
+  if (action === "bot-copy") copyBot(element.dataset.kind, Number(element.dataset.index));
+  if (action === "coach-consent") { try { localStorage.setItem(COACH_CONSENT_KEY, "1"); } catch {} render(); }
   if (action === "gym-join-open") { state.gymForm.code = ""; state.gymInvite.error = null; state.modal = "gym-join"; render(); }
   if (action === "gym-join-dismiss") dismissGymJoin();
   if (action === "gym-create-open") { state.gymForm.name = ""; state.modal = "gym-create"; render(); }
@@ -4169,8 +4459,7 @@ function handleAction(element) {
   if (action === "admin-costs-save") saveAdminCosts();
   if (action === "admin-market-save") saveMarket();
   if (action === "admin-churn-view") { state.admin.churnView = element.dataset.view; render(); }
-  if (action === "advisor-ask") { const q = DECISION_QUESTIONS.find(([id]) => id === element.dataset.view); if (q) askAdvisor(q[1], q[0]); }
-  if (action === "advisor-clear") { state.admin.advisor = { messages: [], draft: "", sending: false, error: null }; render(); }
+
   if (action === "admin-plan-scenario") { state.admin.planScenario = element.dataset.view; render(); }
   if (action === "admin-forecast-tech") { state.admin.forecastTech = !state.admin.forecastTech; render(); }
   if (action === "gym-view") { state.gymView = element.dataset.view; if (state.gymView === "finance" && Date.now() - state.finance.loadedAt > 60_000) state.finance = emptyPanel(); render(); }
