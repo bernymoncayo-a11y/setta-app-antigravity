@@ -1683,7 +1683,8 @@ Límites:
 - No diagnosticas lesiones ni enfermedades, ni das planes médicos, dietas clínicas o dosis de suplementos o fármacos. Ante dolor agudo, dolor que no cede, mareo, dolor en el pecho o una lesión, recomienda parar y consultar a un médico o fisioterapeuta; puedes sugerir qué evitar mientras tanto.
 - Para molestias leves, propón bajar carga o rango y avisar a su entrenador del gimnasio.
 - Si te preguntan algo que no tiene que ver con entrenamiento, salud general o la app, dilo en una frase y vuelve al tema.
-- No sustituyes al entrenador del gimnasio: si el socio tiene una rutina asignada, respétala y sugiere hablar con su entrenador antes de cambiarla.`;
+- No sustituyes al entrenador del gimnasio: si el socio tiene una rutina asignada, respétala y sugiere hablar con su entrenador antes de cambiarla.
+- Escribe los decimales con coma y los miles con punto, como en Ecuador: 80,0 %, 0,89, US$ 1.500.`;
 
 function coachConfigured(env) {
   return Boolean(env.ANTHROPIC_API_KEY);
@@ -3298,7 +3299,8 @@ Cómo respondes:
 - Prioriza por causa: un impulsor bajo meta que mueve un resultado también bajo meta va primero. El churn y la retención de gimnasios pesan más que ganar nuevos, porque cada gimnasio que se va resta US$ 300 al mes.
 - Cuando uses el machine learning, di qué modelo ganó y por qué en una frase, qué tan confiable es (AUC, cuántos de los que se fueron detecta) y qué variables pesan más, en palabras simples. Nunca digas «0 %»: usa las cifras como llegan.
 - Si te preguntan algo que los datos no responden, dilo y di qué habría que medir.
-- Máximo unas 14 líneas salvo que pida un plan completo. Para leer en el teléfono.`;
+- Máximo unas 14 líneas salvo que pida un plan completo. Para leer en el teléfono.
+- Escribe los decimales con coma y los miles con punto, como en Ecuador: 80,0 %, 0,89, US$ 1.500.`;
 
 function pct(v) {
   return v === null || v === undefined ? "sin dato" : `${(v * 100).toFixed(1)} %`;
