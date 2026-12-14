@@ -434,6 +434,10 @@ html.has-rest .layout { padding-bottom: calc(200px + env(safe-area-inset-bottom)
 .list-item small { display: block; margin-top: 3px; color: var(--color-text-3); font-size: var(--text-small); line-height: 1.4; }
 .history-more { margin-top: var(--space-3); }
 .row-actions { display: flex; flex: none; gap: 2px; }
+/* Charge and payment rows wrap the action under the name on a phone instead of pushing it out of the card. */
+.payment-row { flex-wrap: wrap; }
+.payment-row > div:first-child { flex: 1 1 140px; min-width: 0; }
+.payment-row .row-actions { align-items: center; gap: var(--space-2); margin-left: auto; }
 
 /* Gym: invite, people and the sheets to join, create and change a role */
 .invite-card { display: grid; grid-template-columns: 184px minmax(0, 1fr); align-items: center; gap: var(--space-5); }
@@ -527,12 +531,16 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .lc-hit:hover, .lc-hit:focus { z-index: 2; }
 .lc-guide { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--color-line-strong); opacity: 0; }
 .lc-dot { position: absolute; left: 50%; width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--color-surface-1); transform: translate(-50%, -50%); opacity: 0; }
-.lc-tip { position: absolute; top: 6px; left: calc(50% + 12px); display: grid; gap: 6px; min-width: 190px; padding: 10px 12px; border: 1px solid var(--color-line-strong); border-radius: var(--radius-md); background: var(--color-surface-3); box-shadow: var(--shadow-overlay); color: var(--color-text-2); font-size: var(--text-small); opacity: 0; pointer-events: none; transition: opacity .15s ease; }
+.lc-tip { position: absolute; top: 6px; left: calc(50% + 12px); display: none; gap: 6px; min-width: 190px; max-width: min(280px, calc(100vw - 48px)); padding: 10px 12px; border: 1px solid var(--color-line-strong); border-radius: var(--radius-md); background: var(--color-surface-3); box-shadow: var(--shadow-overlay); color: var(--color-text-2); font-size: var(--text-small); opacity: 0; pointer-events: none; transition: opacity .15s ease; }
 .lc-tip.is-left { right: calc(50% + 12px); left: auto; }
 .lc-tip strong { color: var(--color-text); font-size: var(--text-small); }
-.lc-tip span { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.lc-tip span { display: flex; align-items: center; gap: 8px; }
+.lc-tip b { white-space: nowrap; }
 .lc-tip b { margin-left: auto; padding-left: 12px; color: var(--color-text); font-variant-numeric: tabular-nums; }
 .lc-hit:hover .lc-guide, .lc-hit:focus .lc-guide, .lc-hit:hover .lc-dot, .lc-hit:focus .lc-dot, .lc-hit:hover .lc-tip, .lc-hit:focus .lc-tip { opacity: 1; }
+/* Hidden tips leave the layout so they never widen the page on a phone. */
+.lc-hit:hover .lc-tip, .lc-hit:focus .lc-tip { display: grid; }
+@starting-style { .lc-hit:hover .lc-tip, .lc-hit:focus .lc-tip { opacity: 0; } }
 .lc-xaxis { position: relative; height: 24px; margin-left: var(--lc-axis); }
 .lc-xaxis span { position: absolute; top: 8px; transform: translateX(-50%); color: var(--color-text-3); font-size: var(--text-caption); white-space: nowrap; }
 .line-chart .chart-note { margin-top: var(--space-2); }

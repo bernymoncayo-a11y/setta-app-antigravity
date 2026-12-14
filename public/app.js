@@ -1960,7 +1960,7 @@ function lineChart({ id, label, months, series, format = (v) => money(v), divide
     if (!shown.length) return "";
     const dots = shown.map((s) => `<i class="lc-dot ${s.cls}" data-style="top:${y(s.values[i]).toFixed(2)}%"></i>`).join("");
     const rows = shown.map((s) => `<span><i class="lc-swatch ${s.cls}${s.dashed ? " is-dashed" : ""}"></i>${escapeHtml(s.label)}<b>${format(s.values[i])}</b></span>`).join("");
-    const side = x(i) > 60 ? " is-left" : "";
+    const side = x(i) > 50 ? " is-left" : "";
     return `<div class="lc-hit" tabindex="0" data-style="left:${(i / n * 100).toFixed(2)}%;width:${(100 / n).toFixed(2)}%" aria-label="${escapeHtml(`${monthLabel(month)}: ${shown.map((s) => `${s.label} ${format(s.values[i])}`).join(", ")}`)}">
       <span class="lc-guide"></span>${dots}<div class="lc-tip${side}"><strong>${monthLabel(month)}${divider !== null && i > divider ? " · proyección" : ""}</strong>${rows}</div></div>`;
   }).join("");
