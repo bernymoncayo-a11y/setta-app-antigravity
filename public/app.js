@@ -1349,51 +1349,60 @@ function renderStrengthCard() {
   const value = (session) => (weighted ? fromKg(session.best1rm) : session.topReps);
   const unit = weighted ? weightUnit() : "reps";
   const show = (n) => `${formatNumber(Math.round(n * 10) / 10)} ${unit}`;
-  const sessions = selected.sessions.slice(-10);
+  // The chart, the sentence, the change and "desde" all start at the same session: the first one drawn.
+  const sessions = selected.sessions.slice(-30);
+  const trimmed = selected.sessions.length > sessions.length;
   const values = sessions.map(value);
   const best = Math.max(...selected.sessions.map(value), older ? (weighted ? fromKg(older.best1rm) : older.topReps) : 0);
-  const first = value(selected.sessions[0]);
+  const first = values[0];
   const now = values.at(-1);
-  const several = selected.sessions.length > 1;
+  const several = sessions.length > 1;
   const change = several && first > 0 ? Math.round(((now - first) / first) * 100) : null;
+  const since = trimmed ? `desde el ${shortDate(sessions[0].date)}` : "desde que empezaste";
   const verdict = !several
     ? { tone: "start", icon: "flag", title: "Este es tu punto de partida", text: "Repite este ejercicio y aquí verás si subes." }
     : change >= 3
-      ? { tone: "up", icon: "trend", title: "¡Sí! Estás más fuerte", text: `Subiste ${change} % desde que empezaste.` }
+      ? { tone: "up", icon: "trend", title: "¡Sí! Estás más fuerte", text: `Subiste ${change} % ${since}.` }
       : change <= -3
         ? { tone: "down", icon: "arrow-down", title: "Bajaste un poco", text: "Pasa a todos: duerme bien, repite el peso y vuelve a subir." }
         : { tone: "flat", icon: "minus", title: "Te mantienes igual", text: "Para subir, intenta una repetición más que la vez pasada." };
+  const startWord = trimmed ? `el ${shortDate(sessions[0].date)}` : "al empezar";
   const sentence = weighted
-    ? `Hoy podrías levantar unos <b>${show(now)}</b> una sola vez${several ? `; al empezar eran <b>${show(first)}</b>` : ""}.`
-    : `Tu mejor serie: <b>${show(now)}</b> seguidas${several ? `; al empezar eran <b>${show(first)}</b>` : ""}.`;
+    ? `Hoy podrías levantar unos <b>${show(now)}</b> una sola vez${several ? `; ${startWord} eran <b>${show(first)}</b>` : ""}.`
+    : `Tu mejor serie: <b>${show(now)}</b> seguidas${several ? `; ${startWord} eran <b>${show(first)}</b>` : ""}.`;
   const low = Math.min(...values);
   const span = Math.max(...values) - low;
+  // Percent coordinates: the line stretches with the card, the dots and numbers keep their size.
   const points = values.map((item, index) => [
-    values.length === 1 ? 150 : 18 + (index * 264) / (values.length - 1),
-    span ? 86 - ((item - low) / span) * 58 : 57,
+    values.length === 1 ? 50 : (index * 100) / (values.length - 1),
+    span ? 88 - ((item - low) / span) * 76 : 50,
   ]);
-  const line = points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const area = points.length > 1 ? `M${points[0][0].toFixed(1)},104 L${line.replaceAll(" ", " L")} L${points.at(-1)[0].toFixed(1)},104 Z` : "";
-  const label = (index, anchor) => `<text class="sc-label ${index === points.length - 1 ? "is-now" : ""}" x="${points[index][0].toFixed(1)}" y="${(index === points.length - 1 ? points[index][1] - 12 : Math.min(points[index][1] + 20, 100)).toFixed(1)}" text-anchor="${anchor}">${formatNumber(Math.round(values[index] * 10) / 10)}</text>`;
+  const line = points.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ");
+  const area = points.length > 1 ? `M${points[0][0].toFixed(2)},100 L${line.replaceAll(" ", " L")} L${points.at(-1)[0].toFixed(2)},100 Z` : "";
+  const number = (n) => formatNumber(Math.round(n * 10) / 10);
   return `<section class="card strength-card">
     <p class="section-label">FUERZA</p><h2>¿Estás más fuerte?</h2>
     <div class="routine-switcher" role="tablist" aria-label="Elegir ejercicio">${exercises.map((exercise) => `<button role="tab" aria-selected="${exercise.key === selected.key}" class="${exercise.key === selected.key ? "active" : ""}" data-action="select-exercise" data-exercise-key="${escapeHtml(exercise.key)}">${escapeHtml(exercise.name)}</button>`).join("")}</div>
     <div class="progress-verdict is-${verdict.tone}" data-key="strength-verdict:${selected.key}"><span class="verdict-icon">${icon(verdict.icon)}</span><div><strong>${verdict.title}</strong><p>${verdict.text}</p></div></div>
     <p class="progress-sentence">${sentence}</p>
     <div class="rir-summary">
-      <div><small>HOY</small><strong>${formatNumber(Math.round(now * 10) / 10)}<span> ${unit}</span></strong></div>
-      <div><small>TU RÉCORD</small><strong>${formatNumber(Math.round(best * 10) / 10)}<span> ${unit}</span></strong></div>
-      <div><small>DESDE ${shortDate(selected.sessions[0].date).toUpperCase()}</small><strong class="${change > 0 ? "is-up" : change < 0 ? "is-down" : ""}">${change === null ? "Inicio" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
+      <div><small>HOY</small><strong>${number(now)}<span> ${unit}</span></strong></div>
+      <div><small>TU RÉCORD</small><strong>${number(best)}<span> ${unit}</span></strong></div>
+      <div><small>DESDE ${shortDate(sessions[0].date).toUpperCase()}</small><strong class="${change > 0 ? "is-up" : change < 0 ? "is-down" : ""}">${change === null ? "Inicio" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
     </div>
-    <svg class="strength-chart" viewBox="0 0 300 112" role="img" aria-label="${escapeHtml(selected.name)}: de ${show(values[0])} a ${show(now)} en ${sessions.length} sesiones">
-      <defs><linearGradient id="strength-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sc-fill-top"/><stop offset="1" class="sc-fill-bottom"/></linearGradient></defs>
-      <line class="sc-base" x1="0" y1="104" x2="300" y2="104"/>
-      ${area ? `<path class="sc-area" d="${area}"/>` : ""}
-      ${points.length > 1 ? `<polyline points="${line}"/>` : ""}
-      ${points.map(([x, y], index) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${index === points.length - 1 ? 5.5 : 3}" class="${index === points.length - 1 ? "latest" : ""}"/>`).join("")}
-      ${points.length > 1 ? label(0, "start") : ""}${label(points.length - 1, points.length > 1 ? "end" : "middle")}
-    </svg>
-    <div class="chart-range"><span>${selected.sessions.length > sessions.length ? `Últimas ${sessions.length} sesiones · desde ${shortDate(sessions[0].date)}` : shortDate(sessions[0].date)}</span><span>${sessions.length > 1 ? shortDate(sessions.at(-1).date) : "Repite el ejercicio para ver tu línea"}</span></div>
+    <div class="strength-chart" role="img" aria-label="${escapeHtml(selected.name)}: de ${show(first)} a ${show(now)} en ${sessions.length} sesiones">
+      <div class="sc-plot">
+        ${several ? `<span class="sc-label is-first" data-style="top:${points[0][1].toFixed(2)}%">${number(first)}</span>` : ""}
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="strength-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sc-fill-top"/><stop offset="1" class="sc-fill-bottom"/></linearGradient></defs>
+          ${area ? `<path class="sc-area" d="${area}"/>` : ""}
+          ${several ? `<polyline points="${line}"/>` : ""}
+        </svg>
+        ${points.map(([x, y], index) => `<i class="sc-dot${index === points.length - 1 ? " latest" : ""}" data-style="left:${x.toFixed(2)}%;top:${y.toFixed(2)}%"></i>`).join("")}
+        <span class="sc-label is-now" data-style="top:${points.at(-1)[1].toFixed(2)}%">${number(now)}</span>
+      </div>
+    </div>
+    <div class="chart-range"><span>${trimmed ? `Últimas ${sessions.length} sesiones · desde ${shortDate(sessions[0].date)}` : shortDate(sessions[0].date)}</span><span>${sessions.length > 1 ? shortDate(sessions.at(-1).date) : "Repite el ejercicio para ver tu línea"}</span></div>
     <p class="chart-note">${weighted ? "Cada punto es una sesión. Lo calculamos con tu mejor serie: si levantas 80 kg 8 veces, podrías levantar unos 100 kg una sola vez." : "Cada punto es una sesión: la mayor cantidad de repeticiones seguidas que hiciste."}</p>
   </section>`;
 }

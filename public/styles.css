@@ -371,16 +371,21 @@ html.has-rest .layout { padding-bottom: calc(200px + env(safe-area-inset-bottom)
 .rir-summary strong span { color: var(--color-text-3); font-size: var(--text-small); font-weight: 600; letter-spacing: 0; }
 .rir-summary strong.is-up { color: var(--color-success); }
 .rir-summary strong.is-down { color: var(--color-danger); }
-.strength-chart { display: block; width: 100%; height: auto; margin-top: var(--space-4); overflow: visible; animation: fade-in var(--duration-slow) ease both; }
-.strength-chart .sc-base { stroke: var(--color-line); stroke-width: 1; }
+/* Strength line: only the line stretches with the card; dots and numbers keep their size,
+   and the first and last numbers sit beside the line, never on it. */
+.strength-chart { position: relative; height: 160px; margin-top: var(--space-4); padding: 10px 64px 10px 48px; border-bottom: 1px solid var(--color-line); animation: fade-in var(--duration-slow) ease both; }
+.sc-plot { position: relative; height: 100%; }
+.sc-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .strength-chart .sc-area { fill: url(#strength-fill); }
 .strength-chart .sc-fill-top { stop-color: rgba(var(--accent-rgb), .28); }
 .strength-chart .sc-fill-bottom { stop-color: rgba(var(--accent-rgb), 0); }
-.strength-chart polyline { fill: none; stroke: var(--color-accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-.strength-chart circle { fill: var(--color-surface-1); stroke: var(--color-accent); stroke-width: 2; }
-.strength-chart circle.latest { fill: var(--color-accent); stroke: var(--color-surface-1); stroke-width: 3; }
-.strength-chart .sc-label { fill: var(--color-text-2); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.strength-chart .sc-label.is-now { fill: var(--color-text); font-size: 14px; font-weight: 800; }
+.strength-chart polyline { fill: none; stroke: var(--color-accent); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.sc-dot { position: absolute; width: 8px; height: 8px; border: 2px solid var(--color-accent); border-radius: 50%; background: var(--color-surface-1); transform: translate(-50%, -50%); }
+.sc-dot.latest { width: 13px; height: 13px; border: 3px solid var(--color-surface-1); background: var(--color-accent); box-shadow: 0 0 0 2px rgba(var(--accent-rgb), .35); }
+.sc-label { position: absolute; color: var(--color-text-2); font-size: var(--text-small); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; transform: translateY(-50%); }
+.sc-label.is-first { right: calc(100% + 12px); }
+.sc-label.is-now { left: calc(100% + 14px); color: var(--color-text); font-size: var(--text-body); font-weight: 800; }
+@media (min-width: 900px) { .strength-chart { height: 220px; } }
 .chart-range { display: flex; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--color-text-3); font-size: var(--text-caption); }
 .chart-note { margin-top: 12px; color: var(--color-text-3); font-size: var(--text-small); line-height: 1.45; }
 .volume-rows { display: grid; gap: 6px; margin-top: var(--space-4); }

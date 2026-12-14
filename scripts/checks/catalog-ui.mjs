@@ -92,7 +92,7 @@ try {
     out.strength = {
       chips: [...document.querySelectorAll(".strength-card .routine-switcher button")].map((b) => b.textContent),
       tiles: [...document.querySelectorAll(".strength-card .rir-summary strong")].map((s) => s.textContent),
-      points: document.querySelectorAll(".strength-chart circle").length,
+      points: document.querySelectorAll(".strength-chart .sc-dot").length,
       line: Boolean(document.querySelector(".strength-chart polyline")),
       range: text(".chart-range"),
     };
