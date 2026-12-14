@@ -50,6 +50,9 @@ const iconPaths = {
   share: '<path d="M12 15V3.5M7.5 8 12 3.5 16.5 8"/><path d="M5 12v7a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-7"/>',
   timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5M18.5 6.5 20 5"/>',
   "arrow-up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  minus: '<path d="M5 12h14"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>',
   refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20.5V16h-4.5"/>',
 };
@@ -999,7 +1002,7 @@ function renderDashboard() {
         <div class="week">${week.map((day) => `<div class="day ${trained.has(day.date) ? "done" : ""} ${day.date === today() ? "today" : ""}"><span>${day.label}</span><i>${trained.has(day.date) ? icon("check") : ""}</i></div>`).join("")}</div>
       </article>
       <article class="card">
-        <div class="metric"><span class="metric-icon">${icon("target")}</span><div><small>CONTROL DE ESFUERZO</small><strong>${effort ? `RIR ${formatNumber(effort.average)}` : "Sin datos"}</strong><small>${effort ? `${effort.inTargetPercent}% de series en zona 1–3 · ${escapeHtml(effort.workout.name)}` : "Registra una sesión para medir tu intensidad."}</small></div></div>
+        <div class="metric"><span class="metric-icon">${icon("target")}</span><div><small>TU ESFUERZO</small><strong>${effort ? effortZone(effort.average).label : "Sin datos"}</strong><small>${effort ? `En ${escapeHtml(effort.workout.name)} te quedaban unas ${formatNumber(Math.round(effort.average * 10) / 10)} repeticiones por serie.` : "Registra una sesión para ver si entrenas con la intensidad correcta."}</small></div></div>
       </article>
     </div>
     <div class="grid dashboard">
@@ -1299,47 +1302,40 @@ function setRow(set, index) {
   return `<div class="set-row"><span class="set-label">S${index+1}</span><label class="field">${unit === "lb" ? "Lb" : "Kg"}<input data-set="weight" data-set-index="${index}" type="text" inputmode="decimal" autocomplete="off" placeholder="${unit === "lb" ? "25" : "12,5"}" aria-label="Peso en ${unit === "lb" ? "libras" : "kg"} para serie ${index+1}, admite decimales" value="${escapeHtml(set.weight)}" /></label><label class="field">Reps<input data-set="reps" data-set-index="${index}" type="number" min="1" inputmode="numeric" value="${escapeHtml(set.reps)}" /></label><label class="field">RIR<input data-set="rir" data-set-index="${index}" type="number" step="0.5" min="0" max="5" inputmode="decimal" value="${escapeHtml(set.rir)}" /></label><button class="btn ghost icon-btn" data-action="remove-set" data-set-index="${index}" ${index === 0 && !set.weight && !set.reps ? "disabled" : ""} aria-label="Quitar serie ${index+1}">${icon("close")}</button></div>`;
 }
 
+// Progress in plain words: three questions anyone can answer at a glance
+// (am I stronger, what did I train this week, am I training at the right effort).
 function renderProgress() {
   const routineGroups = rirRoutineGroups();
   if (!routineGroups.some((routine) => routine.key === state.progressRoutine)) {
     state.progressRoutine = routineGroups[0]?.key || null;
   }
-  const selected = routineGroups.find((routine) => routine.key === state.progressRoutine);
-  const sessionIndex = selected?.sessions.findIndex((session) => String(session.id) === String(state.progressSessionId)) ?? -1;
-  const currentIndex = sessionIndex >= 0 ? sessionIndex : (selected?.sessions.length || 0) - 1;
-  const currentSession = selected?.sessions[currentIndex];
-  const previous = selected?.sessions[currentIndex - 1];
-  const change = currentSession && previous ? currentSession.averageRir - previous.averageRir : null;
-  const timeline = selected?.sessions.slice(Math.max(0, currentIndex - 5), currentIndex + 1).reverse() || [];
   const routines = deriveRoutines();
   return `
-    <div class="page-head"><div><p class="section-label">ANÁLISIS</p><h1 class="page-title">Tu progreso</h1><p class="muted">Tu fuerza por ejercicio, tu volumen semanal y tu esfuerzo por rutina.</p></div></div>
+    <div class="page-head"><div><p class="section-label">TU PROGRESO</p><h1 class="page-title">¿Cómo vas?</h1><p class="muted">Lo que has logrado con tus sesiones, explicado simple.</p></div></div>
+    ${state.workouts.length ? "" : `<section class="card progress-empty">${emptyState("Registra tu primera sesión y aquí verás si te estás haciendo más fuerte.")}</section>`}
     ${renderStrengthCard()}
     ${renderVolumeCard()}
     <div class="grid dashboard">
-      <section class="card rir-progress-card">
-        <p class="section-label">PROGRESO DE RIR</p><h2>Esfuerzo por rutina</h2>
-        ${routineGroups.length ? `
-          <div class="routine-switcher" role="tablist" aria-label="Seleccionar rutina">${routineGroups.map((routine) => `<button role="tab" aria-selected="${routine.key === state.progressRoutine}" class="${routine.key === state.progressRoutine ? "active" : ""}" data-action="select-rir-routine" data-routine="${escapeHtml(routine.key)}">${escapeHtml(routine.name)}</button>`).join("")}</div>
-          ${state.progressSessionId && sessionIndex >= 0 ? `<p class="progress-selection" data-key="progress-selection">Sesión del ${formatDate(currentSession.date)} <button data-action="progress-latest">Ver la más reciente${icon("arrow-right")}</button></p>` : ""}
-          <div class="rir-summary">
-            <div><small>RIR MEDIO</small><strong>${formatNumber(currentSession.averageRir)}</strong></div>
-            <div><small>EN ZONA 1–3</small><strong>${currentSession.inTargetPercent}%</strong></div>
-            <div><small>CAMBIO</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${formatNumber(change)}`}</strong></div>
-          </div>
-          <div class="rir-zone" aria-label="Zona recomendada de RIR 1 a 3"><span>0</span><i><b></b></i><span>5</span><small>ZONA DE TRABAJO 1–3</small></div>
-          <div class="rir-timeline">${timeline.map((session) => rirSessionRow(session, session.id === currentSession.id)).join("")}</div>
-          ${selected.sessions.length === 1 ? '<div class="notice rir-baseline"><strong>Esta es tu línea base.</strong> La tendencia aparecerá cuando repitas esta rutina.</div>' : ""}
-          <div class="rir-exercise-block"><div><p class="section-label">${state.progressSessionId && sessionIndex >= 0 ? "SESIÓN ELEGIDA" : "ÚLTIMA SESIÓN"}</p><h3>RIR por ejercicio</h3></div><div class="rir-exercises">${currentSession.exercises.map(rirExerciseRow).join("")}</div></div>
-        ` : emptyState("Registra una sesión para comenzar a comparar tu RIR por rutina.")}
-      </section>
+      ${renderEffortCard(routineGroups)}
       <aside class="card accent coach-card"><p class="section-label">SETTA COACH</p><h2>${escapeHtml(coachSummary().title)}</h2><p class="muted">${escapeHtml(coachSummary().text)}</p>${renderInsights()}${routines[0] ? `<button class="btn full" data-action="repeat-routine" data-routine="${escapeHtml(routines[0].key)}">Preparar ${escapeHtml(routines[0].name)}</button>` : ""}</aside>
     </div>
   `;
 }
 
-// Strength on one exercise over its sessions: estimated 1RM, or reps when it
-// is done without added weight.
+// How hard a set was, in words. RIR = reps left in the tank when the set ended.
+const EFFORT_ZONES = {
+  hard: { label: "Al límite", tone: "hard", text: "Terminas casi sin fuerzas. Baja un poco el peso para cuidar la técnica." },
+  good: { label: "Justo bien", tone: "good", text: "Así se progresa sin lastimarse." },
+  easy: { label: "Muy suave", tone: "easy", text: "Te sobran muchas repeticiones. Puedes subir el peso." },
+};
+function effortZone(rir) {
+  return rir < 1 ? EFFORT_ZONES.hard : rir <= 3 ? EFFORT_ZONES.good : EFFORT_ZONES.easy;
+}
+
+const shortDate = (date) => new Intl.DateTimeFormat("es-EC", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`)).replace(".", "");
+
+// Strength on one exercise over its sessions: estimated one-rep max, or reps
+// when it is done without added weight.
 function renderStrengthCard() {
   // Most trained first; between equals, the heavier lift, which is usually the main one.
   const exercises = [...exerciseHistory().values()]
@@ -1351,36 +1347,58 @@ function renderStrengthCard() {
   const older = state.olderBests[selected.key];
   const weighted = selected.sessions.some((session) => session.topWeight > 0) || older?.topWeight > 0;
   const value = (session) => (weighted ? fromKg(session.best1rm) : session.topReps);
-  const unit = weighted ? ` ${weightUnit()}` : " reps";
+  const unit = weighted ? weightUnit() : "reps";
+  const show = (n) => `${formatNumber(Math.round(n * 10) / 10)} ${unit}`;
   const sessions = selected.sessions.slice(-10);
   const values = sessions.map(value);
   const best = Math.max(...selected.sessions.map(value), older ? (weighted ? fromKg(older.best1rm) : older.topReps) : 0);
   const first = value(selected.sessions[0]);
-  const change = selected.sessions.length > 1 && first > 0 ? Math.round(((values.at(-1) - first) / first) * 100) : null;
+  const now = values.at(-1);
+  const several = selected.sessions.length > 1;
+  const change = several && first > 0 ? Math.round(((now - first) / first) * 100) : null;
+  const verdict = !several
+    ? { tone: "start", icon: "flag", title: "Este es tu punto de partida", text: "Repite este ejercicio y aquí verás si subes." }
+    : change >= 3
+      ? { tone: "up", icon: "trend", title: "¡Sí! Estás más fuerte", text: `Subiste ${change} % desde que empezaste.` }
+      : change <= -3
+        ? { tone: "down", icon: "arrow-down", title: "Bajaste un poco", text: "Pasa a todos: duerme bien, repite el peso y vuelve a subir." }
+        : { tone: "flat", icon: "minus", title: "Te mantienes igual", text: "Para subir, intenta una repetición más que la vez pasada." };
+  const sentence = weighted
+    ? `Hoy podrías levantar unos <b>${show(now)}</b> una sola vez${several ? `; al empezar eran <b>${show(first)}</b>` : ""}.`
+    : `Tu mejor serie: <b>${show(now)}</b> seguidas${several ? `; al empezar eran <b>${show(first)}</b>` : ""}.`;
   const low = Math.min(...values);
   const span = Math.max(...values) - low;
   const points = values.map((item, index) => [
-    values.length === 1 ? 150 : 12 + (index * 276) / (values.length - 1),
-    span ? 84 - ((item - low) / span) * 68 : 50,
+    values.length === 1 ? 150 : 18 + (index * 264) / (values.length - 1),
+    span ? 86 - ((item - low) / span) * 58 : 57,
   ]);
+  const line = points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const area = points.length > 1 ? `M${points[0][0].toFixed(1)},104 L${line.replaceAll(" ", " L")} L${points.at(-1)[0].toFixed(1)},104 Z` : "";
+  const label = (index, anchor) => `<text class="sc-label ${index === points.length - 1 ? "is-now" : ""}" x="${points[index][0].toFixed(1)}" y="${(index === points.length - 1 ? points[index][1] - 12 : Math.min(points[index][1] + 20, 100)).toFixed(1)}" text-anchor="${anchor}">${formatNumber(Math.round(values[index] * 10) / 10)}</text>`;
   return `<section class="card strength-card">
-    <p class="section-label">FUERZA</p><h2>Progreso por ejercicio</h2>
-    <div class="routine-switcher" role="tablist" aria-label="Seleccionar ejercicio">${exercises.map((exercise) => `<button role="tab" aria-selected="${exercise.key === selected.key}" class="${exercise.key === selected.key ? "active" : ""}" data-action="select-exercise" data-exercise-key="${escapeHtml(exercise.key)}">${escapeHtml(exercise.name)}</button>`).join("")}</div>
+    <p class="section-label">FUERZA</p><h2>¿Estás más fuerte?</h2>
+    <div class="routine-switcher" role="tablist" aria-label="Elegir ejercicio">${exercises.map((exercise) => `<button role="tab" aria-selected="${exercise.key === selected.key}" class="${exercise.key === selected.key ? "active" : ""}" data-action="select-exercise" data-exercise-key="${escapeHtml(exercise.key)}">${escapeHtml(exercise.name)}</button>`).join("")}</div>
+    <div class="progress-verdict is-${verdict.tone}" data-key="strength-verdict:${selected.key}"><span class="verdict-icon">${icon(verdict.icon)}</span><div><strong>${verdict.title}</strong><p>${verdict.text}</p></div></div>
+    <p class="progress-sentence">${sentence}</p>
     <div class="rir-summary">
-      <div><small>${weighted ? "1RM ESTIMADO" : "MEJOR SERIE"}</small><strong>${formatNumber(Math.round(values.at(-1) * 10) / 10)}<span>${unit}</span></strong></div>
-      <div><small>RÉCORD</small><strong>${formatNumber(Math.round(best * 10) / 10)}<span>${unit}</span></strong></div>
-      <div><small>${state.workoutsCursor ? `DESDE ${new Intl.DateTimeFormat("es-EC", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${selected.sessions[0].date}T12:00:00Z`)).toUpperCase()}` : "DESDE EL INICIO"}</small><strong>${change === null ? "Base" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
+      <div><small>HOY</small><strong>${formatNumber(Math.round(now * 10) / 10)}<span> ${unit}</span></strong></div>
+      <div><small>TU RÉCORD</small><strong>${formatNumber(Math.round(best * 10) / 10)}<span> ${unit}</span></strong></div>
+      <div><small>DESDE ${shortDate(selected.sessions[0].date).toUpperCase()}</small><strong class="${change > 0 ? "is-up" : change < 0 ? "is-down" : ""}">${change === null ? "Inicio" : `${change > 0 ? "+" : ""}${change}%`}</strong></div>
     </div>
-    <svg class="strength-chart" viewBox="0 0 300 96" role="img" aria-label="Evolución de ${escapeHtml(selected.name)} en las últimas ${sessions.length} sesiones">
-      ${points.length > 1 ? `<polyline points="${points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>` : ""}
-      ${points.map(([x, y], index) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${index === points.length - 1 ? 5 : 3}" class="${index === points.length - 1 ? "latest" : ""}"/>`).join("")}
+    <svg class="strength-chart" viewBox="0 0 300 112" role="img" aria-label="${escapeHtml(selected.name)}: de ${show(values[0])} a ${show(now)} en ${sessions.length} sesiones">
+      <defs><linearGradient id="strength-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sc-fill-top"/><stop offset="1" class="sc-fill-bottom"/></linearGradient></defs>
+      <line class="sc-base" x1="0" y1="104" x2="300" y2="104"/>
+      ${area ? `<path class="sc-area" d="${area}"/>` : ""}
+      ${points.length > 1 ? `<polyline points="${line}"/>` : ""}
+      ${points.map(([x, y], index) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${index === points.length - 1 ? 5.5 : 3}" class="${index === points.length - 1 ? "latest" : ""}"/>`).join("")}
+      ${points.length > 1 ? label(0, "start") : ""}${label(points.length - 1, points.length > 1 ? "end" : "middle")}
     </svg>
-    <div class="chart-range"><span>${formatDate(sessions[0].date)}</span><span>${sessions.length > 1 ? formatDate(sessions.at(-1).date) : "Repite el ejercicio para ver la tendencia"}</span></div>
-    ${weighted ? `<p class="chart-note">El 1RM estimado es el peso máximo que podrías mover una vez, calculado con tu mejor serie de cada sesión.</p>` : ""}
+    <div class="chart-range"><span>${selected.sessions.length > sessions.length ? `Últimas ${sessions.length} sesiones · desde ${shortDate(sessions[0].date)}` : shortDate(sessions[0].date)}</span><span>${sessions.length > 1 ? shortDate(sessions.at(-1).date) : "Repite el ejercicio para ver tu línea"}</span></div>
+    <p class="chart-note">${weighted ? "Cada punto es una sesión. Lo calculamos con tu mejor serie: si levantas 80 kg 8 veces, podrías levantar unos 100 kg una sola vez." : "Cada punto es una sesión: la mayor cantidad de repeticiones seguidas que hiciste."}</p>
   </section>`;
 }
 
-// Sets per muscle group, this week against the previous one.
+// Sets per muscle group, this week against the previous one, in words.
 function renderVolumeCard() {
   const week = currentWeek();
   const start = week[0].date;
@@ -1397,11 +1415,53 @@ function renderVolumeCard() {
   }
   if (!totals.size) return "";
   const rows = [...totals].sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1]);
-  const max = Math.max(...rows.flatMap(([, counts]) => counts));
+  const thisWeek = rows.reduce((sum, [, [current]]) => sum + current, 0);
+  const lastWeek = rows.reduce((sum, [, [, previous]]) => sum + previous, 0);
+  const status = (current, previous) => !current
+    ? { tone: "none", text: previous ? `Aún nada · la semana pasada ${previous}` : "Aún nada" }
+    : current > previous
+      ? { tone: "up", text: previous ? `Más que la semana pasada (${previous})` : "Nuevo esta semana" }
+      : current === previous
+        ? { tone: "same", text: "Igual que la semana pasada" }
+        : { tone: "down", text: `Te faltan ${previous - current} para igualar la semana pasada` };
   return `<section class="card volume-card">
-    <p class="section-label">VOLUMEN SEMANAL</p><h2>Series por grupo muscular</h2>
-    <div class="volume-rows">${rows.map(([group, [current, previous]]) => `<div class="volume-row"><span class="truncate">${escapeHtml(group)}</span><i><b data-style="width:${(current / max) * 100}%"></b><u data-style="left:${(previous / max) * 100}%"></u></i><strong>${current}</strong><small>ant. ${previous}</small></div>`).join("")}</div>
-    <p class="chart-note">La barra es esta semana; la marca, la semana anterior.</p>
+    <p class="section-label">ESTA SEMANA</p><h2>¿Qué entrenaste?</h2>
+    <p class="progress-sentence">${thisWeek ? `Llevas <b>${thisWeek} ${thisWeek === 1 ? "serie" : "series"}</b> esta semana; la pasada hiciste <b>${lastWeek}</b>.` : `Esta semana aún no entrenas. La pasada hiciste <b>${lastWeek} series</b>.`} Una serie es cada vez que haces un ejercicio de corrido, sin parar.</p>
+    <div class="volume-rows">${rows.map(([group, [current, previous]]) => {
+      if (!thisWeek) return `<div class="volume-row is-same"><i aria-hidden="true"></i><span class="truncate">${escapeHtml(group)}</span><strong>${previous}</strong><small>series la semana pasada</small></div>`;
+      const st = status(current, previous);
+      return `<div class="volume-row is-${st.tone}"><i aria-hidden="true"></i><span class="truncate">${escapeHtml(group)}</span><strong>${current}</strong><small>${st.text}</small></div>`;
+    }).join("")}</div>
+  </section>`;
+}
+
+// Effort per routine: whether the sets ended with 1 to 3 reps in reserve.
+function renderEffortCard(routineGroups) {
+  const head = `<p class="section-label">ESFUERZO</p><h2>¿Entrenas con la intensidad correcta?</h2>`;
+  const selected = routineGroups.find((routine) => routine.key === state.progressRoutine);
+  if (!selected) return `<section class="card rir-progress-card">${head}${emptyState("Cuando anotes cuántas repeticiones te sobraban en cada serie, aquí verás si entrenas justo bien.")}</section>`;
+  const sessionIndex = selected.sessions.findIndex((session) => String(session.id) === String(state.progressSessionId));
+  const picked = sessionIndex >= 0;
+  const current = selected.sessions[picked ? sessionIndex : selected.sessions.length - 1];
+  const zone = effortZone(current.averageRir);
+  const recent = selected.sessions.slice(-8);
+  const good = recent.filter((session) => effortZone(session.averageRir) === EFFORT_ZONES.good).length;
+  const position = Math.max(2, Math.min(98, (current.averageRir / 5) * 100));
+  return `<section class="card rir-progress-card">
+    ${head}
+    <p class="progress-sentence">Al terminar cada serie anotas cuántas repeticiones más podías hacer (eso es el RIR). Lo ideal: que te queden <b>1 a 3</b>.</p>
+    <div class="routine-switcher" role="tablist" aria-label="Elegir rutina">${routineGroups.map((routine) => `<button role="tab" aria-selected="${routine.key === state.progressRoutine}" class="${routine.key === state.progressRoutine ? "active" : ""}" data-action="select-rir-routine" data-routine="${escapeHtml(routine.key)}">${escapeHtml(routine.name)}</button>`).join("")}</div>
+    <div class="progress-verdict is-${zone.tone}" data-key="effort-verdict"><span class="verdict-icon">${icon(zone.tone === "good" ? "check" : zone.tone === "hard" ? "flame" : "arrow-up")}</span><div><strong>${zone.label}</strong><p>${picked ? `El ${formatDate(current.date)}` : "En tu última sesión"} te quedaban unas ${formatNumber(Math.round(current.averageRir * 10) / 10)} repeticiones. ${zone.text}</p></div></div>
+    <div class="effort-scale" data-key="effort-scale" aria-label="${zone.label}: te quedaban unas ${formatNumber(Math.round(current.averageRir * 10) / 10)} repeticiones">
+      <div class="rir-scale"><span data-style="left:${position}%"></span></div>
+      <div class="effort-labels"><small>Al límite</small><small>Justo bien</small><small>Muy suave</small></div>
+    </div>
+    <div class="effort-history" data-key="effort-history">
+      <p class="effort-history-title">${good === recent.length ? `<b>${good} de ${recent.length}</b> sesiones justo bien. ¡Así se hace!` : `<b>${good} de ${recent.length}</b> sesiones justo bien`}</p>
+      <div class="effort-dots">${recent.map((session) => { const z = effortZone(session.averageRir); return `<button type="button" class="effort-dot is-${z.tone}${session.id === current.id ? " is-current" : ""}" data-action="progress-session" data-id="${session.id}" aria-label="${formatDate(session.date)}: ${z.label}" aria-pressed="${session.id === current.id}"><i></i><small>${shortDate(session.date)}</small></button>`; }).join("")}</div>
+      ${picked ? `<button class="btn ghost progress-latest" data-action="progress-latest">Ver la más reciente${icon("arrow-right")}</button>` : ""}
+    </div>
+    <div class="rir-exercise-block"><p class="section-label">${picked ? `SESIÓN DEL ${shortDate(current.date).toUpperCase()}` : "ÚLTIMA SESIÓN"}</p><div class="rir-exercises">${current.exercises.map(rirExerciseRow).join("")}</div></div>
   </section>`;
 }
 
@@ -3395,7 +3455,7 @@ function htmlText(html) {
 }
 
 function renderBotFab() {
-  if (state.modal) return "";
+  if (state.modal && state.modal !== "tutorial") return "";
   const kind = isAdmin() ? "advisor" : state.coachEnabled && ["dashboard", "progress", "history"].includes(state.tab) ? "coach" : null;
   if (!kind) return "";
   const busy = botChat(kind).sending;
@@ -3860,7 +3920,9 @@ function tutorialSteps() {
   const steps = [
     { tab:"dashboard", target:".card.orange", title:"Tu semana", text:"Aquí ves cuántos días entrenaste y cuántos faltan para tu meta semanal." },
     { tab:"dashboard", target:".calendar-open", title:"Calendario de sesiones", text:"Abre el calendario, elige un día y desliza la agenda por horas. Toca una rutina para ir al progreso de esa sesión." },
-    { tab:"dashboard", target:".card.accent h2", title:"SETTA Coach", text:"Las recomendaciones parten de tus sesiones y tu punto de partida. El control de esfuerzo muestra tu RIR reciente." },
+    state.coachEnabled
+      ? { tab:"dashboard", target:".bot-fab", title:"Tu Coach", text:"Pregúntale cuánto peso poner, cómo se hace un ejercicio o qué entrenar hoy. Lee tus sesiones y te responde con tus datos." }
+      : { tab:"dashboard", target:".card.accent h2", title:"SETTA Coach", text:"Las recomendaciones parten de tus sesiones y tu punto de partida." },
     { tab:"train", stage:"choose", target:".choice", title:"Empieza a entrenar", text:"Crea una sesión nueva. Define nombre, fecha y ejercicios; podrás añadir otros mientras registras." },
   ];
   if (state.workouts.length) {
@@ -3869,9 +3931,10 @@ function tutorialSteps() {
   }
   steps.push(
     { tab:"train", stage:"exercises", target:".exercise-card .grid.two", title:"Registra cada ejercicio", text:"Avanza uno por uno: anota series, repeticiones y peso. Puedes escribir 12,5 o 12.5 kg. Esta vista es de ejemplo y no se guarda." },
-    { tab:"train", stage:"exercises", target:".set-row label.field:last-of-type", title:"Qué es el RIR", text:"RIR 2 significa que al acabar la serie aún podías hacer dos repeticiones con buena técnica. Busca una estimación honesta." },
+    { tab:"train", stage:"exercises", target:".set-row label.field:last-of-type", title:"Qué es el RIR", text:"Son las repeticiones que aún podías hacer al terminar la serie. Si acabaste y te quedaban 2 más, escribe 2. Lo ideal: entre 1 y 3." },
     { tab:"train", stage:"exercises", target:".add-exercise", title:"Amplía tu rutina", text:"Al llegar al último ejercicio, usa este botón para añadir otro. Guardar entrenamiento aparece cuando completas todas las series." },
-    { tab:"progress", target:state.workouts.length ? ".rir-progress-card .routine-switcher" : ".rir-progress-card h2", title:"Progreso por rutina", text:"Selecciona Chest, Back o Leg Day. Compara RIR y sesiones de la misma rutina sin mezclar entrenamientos distintos." },
+    ...(state.workouts.length ? [{ tab:"progress", target:".strength-card .progress-verdict", title:"¿Estás más fuerte?", text:"Elige un ejercicio y SETTA te dice en una frase si subes, te mantienes o bajas, con tu línea sesión a sesión." }] : []),
+    { tab:"progress", target:state.workouts.length ? ".rir-progress-card .effort-scale" : ".rir-progress-card h2", title:"¿Entrenas con la intensidad correcta?", text:"Por rutina, te dice si entrenas al límite, justo bien o muy suave. Toca un punto para ver esa sesión." },
     { tab:"history", target:state.workouts.length ? ".list .list-item" : ".list .empty", title:"Historial editable", text:"Aquí puedes revisar, editar o eliminar una sesión guardada. Los cambios en una sesión se hacen desde su lápiz." },
     { tab:"history", target:".avatar", title:"Tu punto de partida", text:"Toca tu perfil para revisar tus datos, editarlos y volver a abrir este tutorial cuando quieras." },
   );
@@ -4052,18 +4115,9 @@ function rirRoutineGroups() {
     });
 }
 
-function rirSessionRow(session, latest) {
-  const position = Math.max(0, Math.min(100, (session.averageRir / 5) * 100));
-  return `<article class="rir-session ${latest ? "latest" : ""}">
-    <div><strong>${formatDate(session.date)}</strong><small>${session.setCount} series · ${session.inTargetPercent}% en zona</small></div>
-    <div class="rir-scale" aria-label="RIR medio ${formatNumber(session.averageRir)} de 5"><span data-style="left:${position}%"></span></div>
-    <b>RIR ${formatNumber(session.averageRir)}</b>
-  </article>`;
-}
-
 function rirExerciseRow(item) {
-  const width = Math.max(4, Math.min(100, (item.averageRir / 5) * 100));
-  return `<div class="rir-exercise"><span class="truncate">${escapeHtml(item.exercise)}</span><i><b data-style="width:${width}%"></b></i><strong>${formatNumber(item.averageRir)}</strong></div>`;
+  const zone = effortZone(item.averageRir);
+  return `<div class="rir-exercise is-${zone.tone}"><i aria-hidden="true"></i><span class="truncate">${escapeHtml(item.exercise)}</span><strong>${zone.label}</strong></div>`;
 }
 
 function coachSummary() {
@@ -4523,6 +4577,7 @@ function handleAction(element) {
   if (action === "tab") { state.tab = element.dataset.tab; if (state.tab.startsWith("admin-")) state.admin.gymId = null; if (state.tab === "progress") state.progressSessionId = null; if (state.tab === "gym") refreshGymIfStale(); render(); }
   if (action === "select-rir-routine") { state.progressRoutine = element.dataset.routine; state.progressSessionId = null; render(); }
   if (action === "progress-latest") { state.progressSessionId = null; render(); }
+  if (action === "progress-session") { state.progressSessionId = element.dataset.id; render(); }
   if (action === "new-workout") startNewWorkout();
   if (action === "repeat-routine") prepareRoutine(element.dataset.routine);
   if (action === "apply-routine") applyRoutine();

@@ -84,7 +84,7 @@ try {
     const exercise = document.querySelector("[data-exercise=exercise]"); exercise.value = "Curl"; exercise.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector("[data-action=profile]").click(); await sleep(400);
     document.querySelector("[data-action=show-tutorial]").click();
-    for (let i = 0; i < 12; i += 1) {
+    for (let i = 0; i < 13; i += 1) {
       const readyAfter = await waitReady();
       await sleep(120);
       const layer = document.querySelector(".tour-layer");
@@ -117,7 +117,7 @@ try {
     return JSON.stringify(out);
   `));
 
-  expect("el tutorial tiene 12 pasos con rutinas guardadas", result.steps.length === 12 && result.steps[11].label.startsWith("GUÍA · 12/12"));
+  expect("el tutorial tiene 13 pasos con rutinas guardadas", result.steps.length === 13 && result.steps[12].label.startsWith("GUÍA · 13/13"));
   for (const step of result.steps) {
     const ok = step.readyAfter >= 0 && step.spotVisible && step.cardVisible && step.cardClearOfSpot && step.cardClearOfNav;
     expect(step.label, ok, "listo en " + step.readyAfter + " ms, foco " + step.spot + (ok ? "" : " " + JSON.stringify(step)));

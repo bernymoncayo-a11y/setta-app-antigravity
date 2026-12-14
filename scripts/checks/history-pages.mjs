@@ -139,7 +139,7 @@ try {
   `));
   expect("la app abre con más de 100 sesiones", result.signedIn);
   expect("el Coach no anuncia un récord que una sesión no cargada supera", !result.insights.some((item) => /récord/i.test(item)), result.insights.join(" | "));
-  expect("Progreso: el récord cuenta las sesiones no cargadas", result.tiles.some((tile) => tile.startsWith("RÉCORD") && tile.includes("116,7")), result.tiles.join(" | "));
+  expect("Progreso: el récord cuenta las sesiones no cargadas", result.tiles.some((tile) => tile.startsWith("TU RÉCORD") && tile.includes("116,7")), result.tiles.join(" | "));
   expect("Progreso: el cambio dice desde cuándo", result.tiles.some((tile) => /^DESDE \d/.test(tile)), result.tiles.join(" | "));
   expect("Historial: 60 sesiones y un botón para cargar más", result.rows[0] === 60 && /^Cargar sesiones anteriores al/.test(result.button || ""), `${result.rows[0]} · ${result.button}`);
   expect("Historial: cargar más hasta el final", JSON.stringify(result.rows) === "[60,120,130]" && result.buttonGone, result.rows.join(","));
