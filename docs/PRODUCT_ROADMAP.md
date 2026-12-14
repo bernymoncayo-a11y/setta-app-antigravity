@@ -1,6 +1,6 @@
 # Mercado y hoja de ruta de SETTA
 
-Actualizado: 6 de octubre de 2026 (recuperación de contraseña). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
+Actualizado: 14 de diciembre de 2026 (mercado de Quito y año simulado calibrado). Documento vivo: cada vez que se investigue una app o se implemente algo de la lista, se actualiza aquí (ver «Cómo mantener este documento»).
 
 ## Objetivo
 
@@ -63,6 +63,33 @@ Los umbrales son hipótesis para tener con qué comparar, no cifras del sector.
 | Agregadores corporativos | Wellhub declara unos 47.000 centros asociados; TotalPass, 18.000 en 2024 y líder en México | Cifras de las propias empresas; la de Wellhub no tiene fecha clara. |
 
 No encontré una cifra fiable del porcentaje de gimnasios independientes por país. La baja concentración que describe IBISWorld apunta a que son mayoría, pero es una inferencia.
+
+## Mercado de Quito (base del año simulado y de las metas)
+
+Investigado el 14 de diciembre de 2026. SETTA empieza solo en Quito, donde están los dos pilotos reales.
+
+| Dato | Cifra | Fuente y cautela |
+| --- | --- | --- |
+| Gimnasios en Quito | Unos 700 antes de la pandemia y unos 400 en 2021 | El Comercio, estimación de un operador, no un censo. |
+| Crecimiento | Las licencias de gimnasios se duplicaron entre 2019 y 2024; de enero a mayo de 2025 se dieron 170, frente a 40 en 2019 | Primicias, con datos de la Secretaría de Desarrollo Económico del Municipio. Son licencias, no locales activos. |
+| Gimnasios hoy | Unos 800 a 1.000 | Inferencia de las dos filas anteriores. El INEC tiene el dato por CIIU 9311 solo en microdatos. |
+| Mercado objetivo de SETTA | 100 / 150 / 220 gimnasios (conservador, base, optimista) | Supuesto: entre 1 de cada 8 y 22 % son independientes de musculación con 1.500 usuarios al mes o más. Está en `setta_market` y se edita en Proyección. |
+| Mensualidad de un socio | US$ 20 a 75 en cadenas, unos US$ 45 de promedio; Gold's Gym US$ 65 | Comparadores de precios (cuantomecuesta, Expatistan), sin metodología visible. |
+| Fee de SETTA frente a lo que factura el gimnasio | US$ 300 es el 0,2 % de lo que factura un gimnasio de 3.000 socios a US$ 45 | Cálculo propio. |
+
+Software de gestión que ya compite por el presupuesto del dueño en Ecuador (precios publicados): Neox US$ 35–40 al mes, GymFlow US$ 30–200, Gym&i US$ 40–65, GYMCORE US$ 80–120. Ninguno trae rutinas con RIR, Coach ni predicción de abandono, pero el dueño compara el fee de SETTA con esas cifras: se vende como retención, no como software.
+
+Referencias que usan el año simulado y las metas del scorecard:
+
+| Medida | Referencia | Fuente |
+| --- | --- | --- |
+| Churn mensual de socios de gimnasio | 4 % a 6 % en gimnasios tradicionales; retención anual media 66,4 % | Gymdesk; informe de benchmarking 2025 de la HFA citado por terceros. |
+| Churn mensual de clientes de un SaaS para pymes | 3 % a 7 % | CRV y otros informes secundarios. |
+| NRR de SaaS para pymes | Mediana cerca de 95 % | Informes secundarios que citan ChartMogul y Benchmarkit. |
+| CAC payback de SaaS para pymes | 11 a 18 meses de mediana | Benchmarkit 2025 citado por terceros. |
+| Conversión de prueba a pago | 8 % a 18 % sin tarjeta; los pilotos B2B con venta asistida, 30 % a 50 % | Paddle ProfitWell citado por terceros. |
+
+Con esto, el año simulado (`scripts/seed-demo.mjs`) tiene 28 pilotos en Quito, de los que pagan 11 (42 %), 2 cancelaciones (unos 3,8 % al mes) y un único fundador con sueldo de US$ 1.000, la mitad imputada a ventas.
 
 ## Qué hace cada competidor
 
@@ -255,6 +282,13 @@ Decisiones que faltan:
 4. ¿El gimnasio paga por todos sus socios, o el socio paga por funciones avanzadas?
 
 ## Fuentes
+
+- Primicias, «¿Negocio de moda? En Quito, el número de gimnasios se está triplicando en 2025»: https://www.primicias.ec/economia/empresas/gimnasios-quito-negocio-moda-pandemia-crecimiento-108592/
+- El Comercio, reapertura de gimnasios en Quito: https://www.elcomercio.com/actualidad/quito/planes-pilotos-reapertura-locales-quito/
+- Precios de gimnasios en Ecuador: https://cuantomecuesta.com/ec/gimnasio-fitness/ y https://expatistan.com/price/gym/quito/EUR
+- Software de gestión en Ecuador: https://www.neoxsistemas.com/ec/neox-gimnasios, https://gymflow.one/, https://www.comparasoftware.ec/gymi, https://gymcore-kaan.com/
+- Churn de gimnasios: https://gymdesk.com/blog/gym-retention-rate-benchmarks
+- Benchmarks de SaaS: https://www.crv.com/content/saas-churn-rate y https://www.data-mania.com/blog/b2b-saas-benchmarks-2026-annual-report/
 
 Consultadas el 5 de octubre de 2026. Varias comparativas son blogs de los propios competidores y están sesgadas a su favor.
 

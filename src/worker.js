@@ -2232,7 +2232,7 @@ const SETTA_OBJECTIVES = [
 ];
 const SETTA_TARGETS = {
   yearRevenue: { objective: "F1", kind: "Resultado", target: null, better: "higher",
-    basis: "Margen operativo de 20 %: los ingresos de 12 meses deben ser al menos 1,25 veces los costos de esos 12 meses (la meta en dólares cambia con los costos).",
+    basis: "Margen operativo de 20 %: los ingresos de 12 meses deben ser al menos 1,25 veces los costos de esos 12 meses, sueldo del fundador incluido (la meta en dólares cambia con los costos).",
     decision: "Cobrar lo pendiente y no sumar costos fijos; fijar como meta comercial del trimestre los gimnasios que faltan: (meta − ingresos) ÷ (licencia + 3 fees)." },
   mrrGrowth: { objective: "F1", kind: "Resultado", target: 0.1, better: "higher",
     basis: "Referencia de SaaS en etapa temprana: el MRR crece 10 % o más al mes (unas 3 veces al año).",
@@ -2243,14 +2243,14 @@ const SETTA_TARGETS = {
   newGyms: { objective: "C1", kind: "Resultado", target: 3, better: "higher",
     basis: "Plan comercial de SETTA: un gimnasio nuevo pagando por mes, medido por trimestre.",
     decision: "Agendar demos en persona con los gimnasios del mercado objetivo que no han probado SETTA y abrir pilotos con fecha de cierre." },
-  marketShare: { objective: "C1", kind: "Resultado", target: 0.25, better: "higher",
-    basis: "Cuota de mercado (medida central del cliente en Kaplan y Norton): un cuarto del mercado objetivo, el escenario base de la proyección, al cerrar el año.",
+  marketShare: { objective: "C1", kind: "Resultado", target: 0.08, better: "higher",
+    basis: "Cuota de mercado (medida central del cliente en Kaplan y Norton). Plan del año 1: un gimnasio nuevo al mes, unos 12 de los 150 gimnasios objetivo de Quito (8 %).",
     decision: "Si el mercado objetivo es mayor que la capacidad de venta, priorizar una ciudad (Quito) antes de abrir otra." },
   nrr: { objective: "C2", kind: "Resultado", target: 0.9, better: "higher",
-    basis: "Retención de clientes (medida central del cliente en Kaplan y Norton). SaaS Capital 2025: mediana de SaaS B2B privado, NRR 101 % y retención bruta 91 %; con fee fijo NRR = retención bruta, la meta es 90 %.",
+    basis: "Retención de clientes (medida central del cliente en Kaplan y Norton). SaaS Capital 2025: mediana de SaaS B2B privado, NRR 101 % y retención bruta 91 %; en pymes la mediana del NRR ronda 95 %. Con fee fijo NRR = retención bruta: la meta es 90 %.",
     decision: "Reunión de renovación con cada gimnasio que canceló o está en riesgo; ofrecer capacitación a sus entrenadores antes de dar descuentos." },
-  conversion: { objective: "P1", kind: "Impulsor", target: 0.5, better: "higher",
-    basis: "Estándar de SETTA: al menos la mitad de los pilotos pasa a pagar.",
+  conversion: { objective: "P1", kind: "Impulsor", target: 0.35, better: "higher",
+    basis: "Pilotos B2B con venta asistida: 30 % a 50 % pasa a pagar (las pruebas gratis sin tarjeta, 8 % a 18 %). Meta: 35 %.",
     decision: "Dar a cada piloto una meta de uso medible y una reunión de cierre con el dueño; no abrir pilotos sin esa fecha." },
   cacPayback: { objective: "P2", kind: "Impulsor", target: 12, better: "lower",
     basis: "Bessemer: menos de 12 meses para SaaS que vende a pymes; la mediana del SaaS B2B ronda 15 a 20 meses.",
@@ -2857,11 +2857,19 @@ async function settaChurn(env) {
   const joined = new Map(joins.results.map((row) => [row.user_id, row.ym]));
   const routineFrom = new Map(routines.results.map((row) => [row.user_id, row.ym]));
   const features = (id, m, ym) => churnFeatures(m, ym, joined.get(id), routineFrom.get(id));
+  // A member only counts as leaving if their gym was still with SETTA the whole next month: when a gym
+  // cancels or a pilot ends, its members stop together, and that is the gym's churn, not the member's.
+  const contractOf = new Map(list.map((c) => [c.gym_id, c]));
+  const gymStays = (gymId, ym) => {
+    const c = contractOf.get(gymId);
+    return Boolean(c?.pilot_start) && c.pilot_start <= `${ym}-01` && (!c.end_date || c.end_date >= monthEnd(ym));
+  };
   const samples = [];
   for (const [id, m] of byMember) {
     for (const ym of months.slice(0, -1)) {
       if (!(m.months.get(ym) > 0)) continue;
       const next = monthShift(ym, 1);
+      if (!gymStays(m.gym, next)) continue;
       samples.push({ ym, gym: m.gym, x: features(id, m, ym), y: m.months.get(next) > 0 ? 0 : 1 });
     }
   }

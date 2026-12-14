@@ -40,23 +40,45 @@ const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 8640
 // Month 1 of the simulated year is 12 months before the current one.
 const M = (n) => monthShift(current, n - 13);
 
-// pilot: month the free pilot starts (1..13); pays: month it starts paying; ends: last day paying (cancelled).
+// The simulated first year of SETTA, calibrated to the market (see docs/PRODUCT_ROADMAP.md, «Mercado de Quito»):
+// only Quito; gyms of 1.500 to 9.500 users a month (the two real pilots have about 3.000 and 6.000);
+// 28 pilots, of which 11 pay (about 40 %, the range of sales-assisted B2B pilots, 30–50 %);
+// 2 cancellations in the year (about 3 % a month, the low end of SMB SaaS, 3–7 %).
+// pilot: month the free pilot starts (1..13); pays: month it starts paying; ends: last day paying;
+// cancelled: the pilot ended without paying. coach: share of new members whose trainer assigns a routine.
+// late: the last closed month's fee is still pending.
 const GYMS = [
-  { name: "Fuerza Norte", city: "Quito", users: 4500, color: "#ff9d2e", pilot: [1, 3], pays: [2, 3] },
-  { name: "Iron Box Cumbayá", city: "Quito", users: 3000, color: "#3fb6a8", pilot: [2, 8], pays: [3, 8] },
-  { name: "Titán Gym Sur", city: "Quito", users: 7000, color: "#e2504c", pilot: [3, 10], pays: [4, 10] },
-  { name: "Cuerpo Activo", city: "Sangolquí", users: 1800, color: "#8a7dff", pilot: [3, 20], cancelled: [4, 20] },
-  { name: "Pulso Fitness", city: "Guayaquil", users: 2500, color: "#f2c14e", pilot: [4, 5], pays: [5, 5] },
-  { name: "Atlas Training", city: "Cuenca", users: 5200, color: "#4c9be8", pilot: [5, 12], pays: [6, 12], ends: [10, 31] },
-  { name: "Kinetic Club", city: "Guayaquil", users: 9800, color: "#5cc46f", pilot: [6, 1], pays: [7, 1] },
-  { name: "Zona Fit Valle", city: "Quito", users: 3800, color: "#ff6fa3", pilot: [7, 18], pays: [8, 18] },
-  { name: "Movimiento Gym", city: "Ambato", users: 4200, color: "#2fc4e0", pilot: [8, 4], pays: [9, 4] },
-  { name: "Ritmo Cross", city: "Quito", users: 2200, color: "#d98b3a", pilot: [9, 10], pays: [10, 10] },
-  { name: "Box Andino", city: "Quito", users: 3400, color: "#7bc96f", pilot: [10, 2], pays: [11, 2] },
-  { name: "Vértice Fitness", city: "Cuenca", users: 6500, color: "#b07cf2", pilot: [10, 15], pays: [11, 15] },
-  { name: "Núcleo Gym", city: "Loja", users: 2800, color: "#f28c6b", pilot: [11, 6], pays: [12, 6] },
-  { name: "Pura Energía", city: "Manta", users: 3900, color: "#5ab4f0", pilot: [12, 9] },
+  { name: "Fuerza Norte", users: 3000, pilot: [1, 6], pays: [2, 6] },
+  { name: "Titán Gym Sur", users: 6000, pilot: [1, 20], pays: [3, 3] },
+  { name: "Cuerpo Activo", users: 1800, pilot: [2, 10], cancelled: [3, 10], coach: 0.2 },
+  { name: "Power House La Carolina", users: 4100, pilot: [2, 24], cancelled: [3, 24], coach: 0.25 },
+  { name: "Iron Box Cumbayá", users: 2400, pilot: [3, 2], pays: [4, 2] },
+  { name: "Zona Fit Valle", users: 3800, pilot: [3, 25], pays: [5, 6], ends: [9, 30], coach: 0.15 },
+  { name: "Olimpo Gym", users: 2200, pilot: [4, 8], cancelled: [5, 8], coach: 0.2 },
+  { name: "Spartan Fit Calderón", users: 2900, pilot: [4, 20], cancelled: [5, 20], coach: 0.3 },
+  { name: "Box Andino", users: 2600, pilot: [5, 4], pays: [6, 4] },
+  { name: "Kinetic Club", users: 7500, pilot: [5, 22], pays: [7, 1] },
+  { name: "Gym Forma", users: 1600, pilot: [6, 3], cancelled: [7, 3], coach: 0.2 },
+  { name: "Atlas Training Carcelén", users: 4200, pilot: [6, 15], pays: [8, 1], ends: [11, 30], coach: 0.15 },
+  { name: "Alpha Strength", users: 3300, pilot: [7, 1], cancelled: [8, 1], coach: 0.3 },
+  { name: "Movimiento Gym Conocoto", users: 3500, pilot: [7, 20], pays: [9, 2], coach: 0.3 },
+  { name: "Barrio Fit San Rafael", users: 1900, pilot: [8, 5], cancelled: [9, 5], coach: 0.2 },
+  { name: "Endurance Club", users: 5200, pilot: [8, 18], cancelled: [9, 18], coach: 0.25 },
+  { name: "Ritmo Cross Tumbaco", users: 1900, pilot: [9, 1], pays: [10, 1] },
+  { name: "Mega Fit El Inca", users: 4600, pilot: [9, 12], cancelled: [10, 12], coach: 0.2 },
+  { name: "Rocca Gym", users: 2300, pilot: [9, 24], cancelled: [10, 24], coach: 0.3 },
+  { name: "Vértice Fitness", users: 6500, pilot: [10, 1], pays: [11, 3] },
+  { name: "Templo Fitness", users: 2700, pilot: [10, 10], cancelled: [11, 10], coach: 0.2 },
+  { name: "Factor Fit", users: 3100, pilot: [10, 22], cancelled: [11, 22], coach: 0.25 },
+  { name: "Núcleo Gym Quitumbe", users: 2800, pilot: [11, 3], pays: [12, 3], late: true },
+  { name: "Bloque Gym", users: 2000, pilot: [11, 14], cancelled: [12, 14], coach: 0.2 },
+  { name: "Vital Sport Cotocollao", users: 3600, pilot: [11, 25], cancelled: [12, 25], coach: 0.3 },
+  { name: "Prime Fitness", users: 9500, pilot: [12, 1], cancelled: [13, 1], coach: 0.25 },
+  { name: "Pura Energía", users: 3900, pilot: [12, 9] },
+  { name: "Cima Gym Pomasqui", users: 2500, pilot: [13, 2] },
 ];
+const COLORS = ["#ff9d2e", "#3fb6a8", "#e2504c", "#8a7dff", "#f2c14e", "#4c9be8", "#5cc46f", "#ff6fa3", "#2fc4e0", "#d98b3a", "#7bc96f", "#b07cf2", "#f28c6b", "#5ab4f0"];
+GYMS.forEach((gym, i) => { gym.city = "Quito"; gym.color = COLORS[i % COLORS.length]; gym.coach ??= 0.6; });
 const LICENSE = (users) => (users <= 6000 ? 800 : users <= 9000 ? 1150 : 1500);
 const FEE = 300;
 const FIRST = ["Andrea", "Carlos", "Daniela", "Diego", "Gabriela", "José", "Karla", "Luis", "María", "Mateo", "Paula", "Santiago", "Sofía", "Valeria", "Juan", "Camila", "Esteban", "Fernanda", "Nicolás", "Isabel"];
@@ -80,6 +102,8 @@ const newUser = (slug, n, createdAt) => {
 const contracts = [];
 const charges = [];
 const routines = [];
+const coachUsage = [];
+const monthsFrom = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));
 const assignments = [];
 let routineId = reseed ? 2000000 : 90000;
 
@@ -112,7 +136,7 @@ GYMS.forEach((gym, index) => {
       const due = day(ym, 5);
       if (due > today) break;
       // The newest gym pays late: last month's fee is still pending.
-      const pending = ym === M(12) && index === GYMS.length - 2;
+      const pending = ym === M(12) && gym.late;
       charges.push([gymId, "fee", ym, FEE * 100, pending ? "pendiente" : "pagado", pending ? null : addDays(due, Math.floor(rand() * 8))]);
     }
   }
@@ -139,37 +163,56 @@ GYMS.forEach((gym, index) => {
       n += 1;
       const id = newUser(slug, n, `${joinDay} 18:00:00`);
       const frequency = pick([1, 1, 2, 2, 2, 3, 3, 4]) / 7; // sessions per day
-      const stays = rand() < 0.75;
-      const leaves = stays ? null : addDays(joinDay, 20 + Math.floor(rand() * 150));
+      // Drivers of member churn as the sector reports them: a routine from a trainer keeps members
+      // (about 86 % stay against 70 % without one), most who leave do it in their first 3 months,
+      // and they train less in the weeks before leaving.
+      const routine = coachActive && rand() < gym.coach;
+      const stays = rand() < (routine ? 0.86 : 0.7);
+      const leaves = stays ? null : addDays(joinDay, 20 + Math.floor(rand() ** 2 * 160));
       const left = leaves && leaves < lastActive;
       members.push([gymId, id, "member", left ? "left" : "active", `${joinDay} 18:00:00`, `${left ? leaves : joinDay} 18:00:00`]);
       const activates = rand() < 0.5;
       let date = activates ? addDays(joinDay, Math.floor(rand() * 6)) : addDays(joinDay, 8 + Math.floor(rand() * 20));
       const end = left ? leaves : lastActive;
+      const fading = leaves ? addDays(leaves, -35) : null;
       while (date <= end) {
         workouts.push([id, pick(WORKOUT_NAMES), date, 45 + Math.floor(rand() * 40)]);
-        date = addDays(date, Math.max(1, Math.round(-Math.log(1 - rand()) / frequency)));
+        const rate = fading && date >= fading ? frequency / 2.5 : frequency;
+        date = addDays(date, Math.max(1, Math.round(-Math.log(1 - rand()) / rate)));
       }
-      if (coachActive && rand() < 0.6) {
-        const assigned = addDays(joinDay, Math.floor(rand() * 20));
+      if (routine) {
+        const assigned = addDays(joinDay, Math.floor(rand() * 10));
         if (assigned <= end) assignments.push([pick(gymRoutines), id, pick(coaches), `${assigned} 12:00:00`]);
+      }
+      // The Coach with AI arrives in month 9; about 1 in 10 active members uses it each month.
+      if (M(9) <= end.slice(0, 7)) {
+        for (let cm = M(9); cm <= end.slice(0, 7) && cm <= current; cm = monthShift(cm, 1)) {
+          if (cm < joinDay.slice(0, 7) || rand() >= 0.07 + 0.01 * (monthsFrom(M(9), cm))) continue;
+          const d = day(cm, 1 + Math.floor(rand() * 27));
+          if (d > end || d > today || d < joinDay) continue;
+          const msgs = 1 + Math.floor(rand() * 5);
+          coachUsage.push([id, d, msgs, msgs * (1800 + Math.floor(rand() * 600)), msgs * (180 + Math.floor(rand() * 120))]);
+        }
       }
     }
   }
 });
 
-// SETTA's costs, one founder without salary: Cloudflare and D1, GitHub, Figma,
-// Claude (development and the Coach), paid campaigns and visits to gyms.
+// SETTA's costs: one founder with a salary of US$ 1.000, half of it product and support (nómina) and half
+// selling (ventas, so the CAC carries it); Cloudflare Workers Paid and D1, GitHub, Figma, the Claude API
+// (development plus the Coach per client gym), Meta campaigns, visits to gyms, and an accountant for the SRI.
 const costs = [];
 for (let i = 1; i <= 13; i += 1) {
   const ym = M(i);
   if (ym > current) break;
-  const clients = contracts.filter((c) => c[6] <= monthEnd(ym) && !(c[8] && c[8] < `${ym}-01`)).length;
+  const clients = contracts.filter((c) => c[7] && c[7] <= monthEnd(ym) && !(c[8] && c[8] < `${ym}-01`)).length;
   const newPilots = contracts.filter((c) => c[6].slice(0, 7) === ym).length;
+  costs.push([ym, "nomina", 500 * 100]);
+  costs.push([ym, "ventas", (500 + 35 * newPilots) * 100]);
   costs.push([ym, "infraestructura", (5 + 2 * clients) * 100]);
-  costs.push([ym, "herramientas", (4 + 16 + 100 + 8 * clients) * 100]);
-  costs.push([ym, "marketing", (i <= 3 ? 80 : 150) * 100]);
-  costs.push([ym, "ventas", (60 + 40 * newPilots) * 100]);
+  costs.push([ym, "herramientas", (4 + 16 + 60 + 9 * clients) * 100]);
+  costs.push([ym, "marketing", (i <= 3 ? 100 : 180) * 100]);
+  costs.push([ym, "otros", 60 * 100]);
 }
 
 const chunk = (rows, size = 200) => Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, i * size + size));
@@ -182,6 +225,7 @@ const freshGym = (row) => !refreshFrom || row[0] > 9000 + refreshFrom;
 const freshUser = (id) => !refreshFrom || freshUsers.has(id);
 if (reseed) out.push(
   "DELETE FROM workouts WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%@demo.setta.test');",
+  "DELETE FROM coach_usage WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%@demo.setta.test');",
   "DELETE FROM setta_charges; DELETE FROM setta_contracts; DELETE FROM setta_costs; DELETE FROM setta_market;",
   "DELETE FROM gyms WHERE id BETWEEN 9001 AND 9100;",
   "DELETE FROM users WHERE email LIKE '%@demo.setta.test';",
@@ -196,11 +240,17 @@ insert("workouts", "user_id, name, workout_date, duration_minutes", workouts.fil
 insert("setta_contracts", "gym_id, status, declared_users, license_cents, monthly_fee_cents, city, pilot_start, start_date, end_date", contracts);
 insert("setta_charges", "gym_id, concept, period, amount_cents, status, paid_on", charges);
 insert("setta_costs", "month, category, amount_cents", costs);
+// Quito's market for SETTA: about 700 gyms before the pandemic and about 400 after it (El Comercio, 2021);
+// licences doubled between 2019 and 2024 and tripled in 2025 (Primicias), so about 800 to 1.000 today.
+// SETTA sells to independent weight-training gyms with 1.500 users a month or more.
 insert("setta_market", "scenario, gyms, basis", [
-  ["conservador", 20, "Gimnasios que ya probaron SETTA más los que pidieron demo"],
-  ["base", 40, "Gimnasios independientes con los que hubo contacto en el año 1"],
-  ["optimista", 80, "Gimnasios independientes de Quito, Guayaquil y Cuenca en la lista de prospección"],
+  ["conservador", 100, "Quito: unos 800 gimnasios hoy y 1 de cada 8 independiente de musculación con 1.500 usuarios o más"],
+  ["base", 150, "Quito: unos 1.000 gimnasios hoy (400 en 2021 según El Comercio; licencias duplicadas 2019–2024 según Primicias) y 15 % de nuestro tamaño"],
+  ["optimista", 220, "Quito: unos 1.000 gimnasios hoy y 22 % de nuestro tamaño, sumando cadenas pequeñas de 2 o 3 sedes"],
 ]);
+insert("coach_usage", "user_id, day, messages, input_tokens, output_tokens", coachUsage.filter((r) => freshUser(r[0])));
 
-console.log(out.join("\n"));
+// --count: only the number of contracts this seed writes today (the deploy compares it with the base).
+if (args.includes("--count")) console.log(contracts.length);
+else console.log(out.join("\n"));
 console.error(`seed: ${GYMS.length} gimnasios, ${users.length} cuentas, ${workouts.length} sesiones, ${charges.length} cobros, hoy ${today}`);
