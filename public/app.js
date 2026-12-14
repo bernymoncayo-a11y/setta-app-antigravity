@@ -842,7 +842,7 @@ function render() {
           ${admin ? '<span class="gym-chip truncate">Administración SETTA</span>' : activeGym() ? `<span class="gym-chip truncate">${escapeHtml(activeGym().name)}</span>` : ""}
         </div>
         <div class="header-actions">
-          ${admin ? `<button class="btn secondary" data-action="logout">Salir</button>` : `<button class="btn" data-action="new-workout">${icon("plus")}Registrar sesión</button>
+          ${admin ? `<button class="btn secondary header-logout" data-action="logout">Salir</button>` : `<button class="btn" data-action="new-workout">${icon("plus")}Registrar sesión</button>
           <button class="avatar" data-action="profile" aria-label="Abrir perfil">${escapeHtml(initials)}</button>`}
         </div>
       </div>

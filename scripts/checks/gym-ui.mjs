@@ -369,10 +369,21 @@ try {
     return JSON.stringify(out);
   `));
   await shot("12-administracion");
+  // The admin header keeps its logout button on a phone, and it really signs out.
+  const adminLogout = JSON.parse(await evaluate(`
+    const button = document.querySelector(".header-actions [data-action=logout]");
+    const out = { visible: Boolean(button) && getComputedStyle(button).display !== "none" && button.getBoundingClientRect().right <= innerWidth };
+    button?.click();
+    await sleep(1200);
+    out.me = (await fetch("/api/auth/me")).status;
+    out.login = Boolean(document.querySelector("input[type=password]"));
+    return JSON.stringify(out);
+  `));
   expect("el administrador solo ve la administración", JSON.stringify(adminView.tabs) === JSON.stringify(["Resumen", "Proyección", "Gimnasios", "Cobros", "Costos"]) && !adminView.record && !adminView.modal && adminView.chip === "Administración SETTA", JSON.stringify(adminView));
   expect("el resumen muestra el scorecard de SETTA", adminView.kpis === 12 && adminView.title === "Resumen", adminView.kpis);
   expect("el resumen dibuja líneas, no barras", adminView.lines >= 1 && adminView.bars === 0, `${adminView.lines} · ${adminView.bars}`);
   expect("la proyección muestra el plan y, en el detalle técnico, Bass con sus tres escenarios en líneas", adminView.forecastTitle === "Proyección" && adminView.plan >= 2 && JSON.stringify(adminView.scenarios) === JSON.stringify(["Conservador", "Base", "Optimista"]) && adminView.forecastCharts >= 3 && adminView.formula && adminView.marketInputs === 6, JSON.stringify([adminView.forecastTitle, adminView.scenarios, adminView.forecastCharts, adminView.formula, adminView.marketInputs]));
+  expect("el administrador puede salir desde el teléfono", adminLogout.visible && adminLogout.me === 401 && adminLogout.login, JSON.stringify(adminLogout));
   expect("el detalle del gimnasio calcula el tramo del contrato", adminView.listed && adminView.detail === "Gimnasio" && /800/.test(adminView.tier || ""), adminView.tier);
 
   const errors = consoleErrors.filter((entry) => !/401|Unauthorized/.test(entry));
