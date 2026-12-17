@@ -581,6 +581,14 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 .forecast-table .money-row { grid-template-columns: 1fr repeat(4, minmax(0, 1fr)); }
 .forecast-table .money-head span { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .forecast-table .money-head span:first-child { justify-content: flex-start; }
+.forecast-table .money-head span:not(:first-child) { flex-direction: column; align-items: flex-end; gap: 5px; }
+/* Column headers with a short form for a phone, where the full word overruns its column. */
+.money-head b { font-weight: inherit; }
+.th-short { display: none; }
+@media (max-width: 600px) {
+  .th-long { display: none; }
+  .th-short { display: inline; }
+}
 .money-row.money-total { border-bottom: 0; color: var(--color-text); font-weight: 800; }
 .churn-card .btn { margin-top: var(--space-4); }
 .money-table { display: grid; margin-top: var(--space-3); font-size: var(--text-small); font-variant-numeric: tabular-nums; }
@@ -822,7 +830,7 @@ button.member-row:active { transform: scale(.98); background: var(--color-surfac
 @media (max-width: 600px) {
   .bass-terms { grid-template-columns: 1fr; }
   .market-row { grid-template-columns: 1fr; }
-  .compare-table .money-row { grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr)); }
+  .compare-table .money-row { grid-template-columns: 1.25fr 1fr 1.1fr .95fr .8fr; gap: 6px; }
 }
 /* Churn views in the forecast: one at a time. */
 .churn-switcher { margin-top: var(--space-4); }

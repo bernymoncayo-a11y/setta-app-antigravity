@@ -2113,6 +2113,8 @@ function renderAdminSummary() {
 }
 
 // Each Bass scenario keeps its color in every chart, card and table of the forecast.
+// Short scenario names for table headers on a phone, where the full ones overrun the column.
+const SCENARIO_SHORT = { conservador: "Cons.", base: "Base", optimista: "Opt." };
 const SCENARIO_CLASSES = { conservador: "s-2", base: "s-1", optimista: "s-3" };
 const COMPARISON_CLASSES = { linear: "s-1", holt: "s-2", funnel: "s-3" };
 
@@ -2291,7 +2293,7 @@ function renderAdminForecast() {
 
   const table = `<section class="card money-card"><p class="section-label">MES A MES</p><h2>Proyección de Bass</h2>
     <div class="money-table forecast-table" role="table" aria-label="Gimnasios nuevos y MRR por escenario de Bass">
-      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span>${models.map((m) => `<span role="columnheader"><i class="lc-swatch ${cls(m)}"></i>${m.scenario}</span>`).join("")}<span role="columnheader">Costos</span></div>
+      <div class="money-row money-head" role="row"><span role="columnheader">Mes</span>${models.map((m) => `<span role="columnheader" aria-label="${escapeHtml(m.scenario)}"><i class="lc-swatch ${cls(m)}"></i><b class="th-long">${escapeHtml(m.scenario)}</b><b class="th-short" aria-hidden="true">${escapeHtml(SCENARIO_SHORT[m.key] || m.scenario)}</b></span>`).join("")}<span role="columnheader">Costos</span></div>
       ${data.future.map((month, i) => `<div class="money-row" role="row"><span role="cell">${monthLabel(month)}</span>${models.map((m) => `<span role="cell">${money(m.months[i].mrr)}<small>+${number1(m.months[i].adopters)} gim.</small></span>`).join("")}<span role="cell">${data.costsAhead === null ? "—" : money(data.costsAhead)}</span></div>`).join("")}
       <div class="money-row money-total" role="row"><span role="cell">Ventas del año</span>${models.map((m) => `<span role="cell">${money(m.sales)}</span>`).join("")}<span role="cell">${data.costsAhead === null ? "—" : money(data.costsAhead * data.future.length)}</span></div>
     </div>
@@ -2891,7 +2893,7 @@ function renderChurnSection(churn) {
   const tie = champion && champion.mean < bestMean;
   const folds = churn.model.folds || [];
   const table = comparison.length ? `<div class="money-table ml-table" role="table" aria-label="Comparación de modelos">
-      <div class="money-row money-head" role="row"><span role="columnheader">Modelo</span>${folds.map((f) => `<span role="columnheader">${escapeHtml(monthLabel(f.month))}</span>`).join("")}<span role="columnheader">Promedio</span></div>
+      <div class="money-row money-head" role="row"><span role="columnheader">Modelo</span>${folds.map((f) => `<span role="columnheader">${escapeHtml(monthLabel(f.month))}</span>`).join("")}<span role="columnheader" aria-label="Promedio"><b class="th-long">Promedio</b><b class="th-short" aria-hidden="true">Prom.</b></span></div>
       ${comparison.map((c) => `<div class="money-row${c.champion ? " is-champion" : ""}" role="row"><span role="cell">${escapeHtml(c.name)}${c.champion ? '<small class="champion-tag">En uso</small>' : ""}</span>${c.aucs.map((a) => `<span role="cell">${a === null ? "—" : decimalsLocal(a, 3)}</span>`).join("")}<span role="cell"><b>${c.mean === null ? "—" : decimalsLocal(c.mean, 3)}</b></span></div>`).join("")}
     </div>` : "";
   const model = `<section class="card ml-card" data-key="churn-ml"><p class="section-label">MACHINE LEARNING · QUIÉN SE PUEDE IR</p><h2>Tres modelos compiten; gana el que mejor predice</h2>
